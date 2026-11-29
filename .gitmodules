@@ -13,3 +13,6 @@
 [submodule "metal"]
 	path = metal
 	url = https://github.com/Project-AkIOS/metal.git
+[submodule "mesa"]
+	path = mesa
+	url = https://github.com/Project-AkIOS/mesa.git

@@ -24,7 +24,8 @@ This repository is the umbrella: the build tool `ak`, the device descriptions, a
 |---|---|---|
 | `xnu/` | [xnu](https://github.com/Project-AkIOS/xnu) | the kernel: Apple's XNU at its release tag, our platform and drivers on top |
 | `userland/` | [userland](https://github.com/Project-AkIOS/userland) | what AkIOS adds to iOS's user space: the RAM disk, launchd jobs, the AkiosMetal plug-in, tools |
-| `metal/` | [metal](https://github.com/Project-AkIOS/metal) | the Metal core: AIR -> NIR -> Mali compiler, command buffers, the old CoreAnimation plug-in |
+| `metal/` | [metal](https://github.com/Project-AkIOS/metal) | the Metal core: Mali back end, command buffers (compiling through `mesa/`), the old CoreAnimation plug-in |
+| `mesa/` | [mesa](https://github.com/Project-AkIOS/mesa) | Mesa as the Metal core builds it: the panfrost compiler and the AIR front end (`src/compiler/air`), our changes as commits on a release ([mesa/AKIOS.md](mesa/AKIOS.md)) |
 | `loader/` | [loader](https://github.com/Project-AkIOS/loader) | the UEFI boot manager (UniXNU) and XNU loader (DarwinBoot) on the phone's ESP |
 | `firmware/` | [firmware](https://github.com/Project-AkIOS/firmware) | the EDK2 firmware for the phone's boot slot (built inside Mu-Silicium) |
 | `devices/` | (here) | one `device.toml` per phone: [devices/README.md](devices/README.md) |
