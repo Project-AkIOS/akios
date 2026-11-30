@@ -23,7 +23,7 @@ drivers  = [
 # what the kernel assumes when the boot line does not name an argument (pexpert/arm/pe_bootargs.c)
 default_args = [
   "touchscreen=1", "buttons=1", "fuelgauge=1", "usbmux=1", "thermal=1", "dvfs=1", "mali_keep=1", "metal=1",
-  "metal_plugin=../../../akita/lib/HakiosMetal", "display_flip=1", "metal_all=1",
+  "metal_plugin=../../../akita/lib/AkiosMetal", "metal_class=AkiosMaliDevice", "display_flip=1", "metal_all=1",
   "root_apfs=ufs_ios_system", "var_hfs=ufs_ios_data", "cryptex_dev=ufs_ios_preboot",
   "pcie=5", "pcie_delay=10", "wifi=8", "aoc=3", "amp=2", "speaker=1", "amp_gain=17", "aocrec=1", "fb_beat=0",
   "cpuidle=1", "bt=2",
@@ -36,7 +36,7 @@ cmdline  = [
   "wifi=8", "pcie=5",
   "ca_metallib=/akita/share/ca-share/QuartzCore-default.metallib",
   "display_hz=120", "fbwidth=1080", "fbheight=2340", "fbscale=3", "fbsubtype=2340", "fb_zc=1", "anim_max=1",
-  "metal=1", "metal_plugin=../../../akita/lib/HakiosMetal", "metal_all=1", "mali_keep=1", "display_flip=1",
+  "metal=1", "metal_plugin=../../../akita/lib/AkiosMetal", "metal_class=AkiosMaliDevice", "metal_all=1", "mali_keep=1", "display_flip=1",
   "dvfs=1", "thermal=1", "skip_setup=1",
 ]
 
