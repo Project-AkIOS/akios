@@ -6,6 +6,7 @@ port carries them in 64 x 128 steps (~17 x 19 px).
 
 usage: usbmux-touch.py tap X Y
        usbmux-touch.py swipe X0 Y0 X1 Y1 [STEPS]      (down, STEPS moves (default 12), up)
+       usbmux-touch.py drag STEP_MS X0 Y0 X1 Y1 [X2 Y2 ...]   (one finger down along the points, 10 moves each)
        usbmux-touch.py button lock|volup|voldown|home
        usbmux-touch.py stacks [N] (the threads of the Nth process of boot-arg ustacks=A,B,C, printed by the kernel)
        several actions: separate them with "--", e.g.  tap 540 1200 -- button home
@@ -59,6 +60,15 @@ def run(args):
             time.sleep(0.02)
             at(2, x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)
         at(3, x1, y1)
+    elif args[0] == 'drag' and len(args) >= 6 and len(args) % 2 == 0:
+        # one finger kept down along several points: drag STEP_MS X0 Y0 X1 Y1 [X2 Y2 ...] (10 moves between points)
+        ms = float(args[1]); pts = [(float(args[i]), float(args[i + 1])) for i in range(2, len(args), 2)]
+        at(1, *pts[0])
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            for i in range(1, 11):
+                time.sleep(ms / 1000)
+                at(2, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10)
+        at(3, *pts[-1])
     elif args[0] == 'button' and len(args) == 2:
         mux_port(0x7f00 + {'lock': 1, 'volup': 2, 'voldown': 3, 'home': 4}[args[1]])
     elif args[0] == 'stacks' and len(args) <= 2:
