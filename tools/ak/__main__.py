@@ -13,10 +13,14 @@
   ak log [--kernel]         the phone's console log (or kernel log) over the cable
   ak status                 where the phone is: fastboot, Android (adb) or iOS (usbmux)
 
-  ak devices                the devices ak knows (devices/*/device.toml); * the one it works for
+  ak devices                the devices ak knows (devices/*/device.toml) and their targets; * the one it works for
 
 ak --device NAME CMD works for another device (or AKIOS_DEVICE=NAME); what it makes goes to out/<device>/.
-Every run's output goes to [paths] logs/<command>-<time>/.
+ak --target TARGET CMD picks what is built for the phone (or AKIOS_TARGET=TARGET; default: akios.toml's target, ios):
+  ios     iOS (XNU, the RAM disk, the ESP with UniXNU/DarwinBoot, the akitaPkg firmware): every command
+  woa64   Windows on ARM64: the device's [target.woa64] tables over its own (its firmware package); firmware, fwboot,
+          status, devices. Its output goes to out/<device>-woa64/. (woa64, not woa: woa is the 32-bit ARM Windows.)
+Every run's output goes to [paths] logs/<command>-<time>/ (logs/<target>-<command>-<time>/ for a target other than ios).
 """
 import argparse, datetime, os, re, struct, subprocess, sys, time
 
@@ -44,27 +48,50 @@ def devices():
     return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, 'device.toml')))
 
 
-def load_device(name):
-    """akios.toml with devices/NAME/device.toml merged over it"""
+# what ak builds for a phone. ios: the whole AkIOS stack. woa64: Windows on ARM64 (only the firmware so far); a device
+# describes it in [target.woa64] tables, merged over its own when that target is chosen. (woa64, not woa: "woa" is
+# also used for 32-bit ARM Windows.)
+TARGETS = ('ios', 'woa64')
+# the commands only the ios target has
+IOS_ONLY = ('toolchain', 'kernel', 'loader', 'userland', 'esp', 'log')
+
+
+def device_targets(conf):
+    return ['ios'] + [t for t in TARGETS[1:] if t in conf.get('target', {})]
+
+
+def load_device(name, target='ios'):
+    """akios.toml with devices/NAME/device.toml merged over it; for a target other than ios, the device's
+    [target.<target>] tables merged over that"""
     f = os.path.join(ROOT, 'devices', name, 'device.toml')
     if not os.path.isfile(f):
         sys.exit('ak: no device %r (devices/: %s)' % (name, ', '.join(devices())))
     conf = merged(BASE, tomllib.load(open(f, 'rb')))
     if conf.get('device', {}).get('name') != name:
         sys.exit('ak: %s says [device] name = %r' % (f, conf.get('device', {}).get('name')))
+    if target not in TARGETS:
+        sys.exit('ak: no target %r (targets: %s)' % (target, ', '.join(TARGETS)))
+    if target != 'ios':
+        over = conf.get('target', {}).get(target)
+        if over is None:
+            sys.exit('ak: device %s has no target %s (its targets: %s)' % (name, target, ', '.join(device_targets(conf))))
+        conf = merged(conf, over)
     return conf
 
 
-# the device: ak --device NAME, else AKIOS_DEVICE, else akios.toml's device (main() reloads after parsing)
+# the device: ak --device NAME, else AKIOS_DEVICE, else akios.toml's device; the target likewise (--target,
+# AKIOS_TARGET, akios.toml's target, ios). main() reloads after parsing.
 DEVICE = os.environ.get('AKIOS_DEVICE') or BASE['device']
-CONF = load_device(DEVICE)
+TARGET = os.environ.get('AKIOS_TARGET') or BASE.get('target', 'ios')
+CONF = load_device(DEVICE, TARGET)
 
 
 def path(key):
-    """a [paths] entry; out is the device's own (out/<device>): two devices' builds never mix"""
+    """a [paths] entry; out is the device's own (out/<device>, out/<device>-<target> for a target other than ios): two
+    devices' or two targets' builds never mix"""
     p = os.path.expanduser(CONF['paths'][key])
     p = p if os.path.isabs(p) else os.path.join(ROOT, p)
-    return os.path.join(p, DEVICE) if key == 'out' else p
+    return os.path.join(p, DEVICE if TARGET == 'ios' else '%s-%s' % (DEVICE, TARGET)) if key == 'out' else p
 
 
 def device_data(*parts):
@@ -79,7 +106,8 @@ def usb_serial():
 
 
 def rundir(cmd):
-    d = os.path.join(path('logs'), '%s-%s' % (cmd, datetime.datetime.now().strftime('%m%d-%H%M%S')))
+    name = cmd if TARGET == 'ios' else '%s-%s' % (TARGET, cmd)
+    d = os.path.join(path('logs'), '%s-%s' % (name, datetime.datetime.now().strftime('%m%d-%H%M%S')))
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -217,7 +245,9 @@ def cmd_firmware(a):
             os.symlink(os.path.join(fw, target), dst)
     log = os.path.join(rundir('firmware'), 'build.log')
     say('building the firmware (log:', log + ')')
-    sh([venv, 'build_uefi.py', '-d', DEVICE, '-r', 'DEBUG'], log=log, cwd=mu)
+    # build_uefi.py's device is the package's name without "Pkg" (akitaPkg: akita, akitawoa64Pkg: akitawoa64)
+    fw_device = f['package'][:-3] if f['package'].endswith('Pkg') else f['package']
+    sh([venv, 'build_uefi.py', '-d', fw_device, '-r', 'DEBUG'], log=log, cwd=mu)
     kernel = bytearray(open(os.path.join(mu, 'Build', f['package'], f['kernel']), 'rb').read())
     # ABL places an arm64 Image at the start of RAM + text_offset (Linux's rule); BootShim's header has the FD's
     # address there: 0, the size, and flags 0xa (little endian, 4K pages, anywhere). The shim copies the FD itself.
@@ -415,8 +445,10 @@ def to_bootloader():
 
 def cmd_devices(a):
     for n in devices():
-        d = load_device(n)['device']
-        print('%s%-10s %s (%s)' % ('*' if n == DEVICE else ' ', n, d.get('model', '?'), d.get('soc', '?')))
+        c = load_device(n)
+        d = c['device']
+        ts = ', '.join(('[%s]' if n == DEVICE and t == TARGET else '%s') % t for t in device_targets(c))
+        print('%s%-10s %s (%s)  targets: %s' % ('*' if n == DEVICE else ' ', n, d.get('model', '?'), d.get('soc', '?'), ts))
 
 
 def cmd_status(a):
@@ -441,6 +473,8 @@ def cmd_log(a):
 def main():
     p = argparse.ArgumentParser(prog='ak', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--device', help='the device (devices/NAME/device.toml; default: AKIOS_DEVICE, else akios.toml\'s)')
+    p.add_argument('--target', choices=TARGETS,
+                   help='what to build for the phone: ios or woa64 (default: AKIOS_TARGET, else akios.toml\'s, else ios)')
     s = p.add_subparsers(dest='cmd', required=True)
     s.add_parser('devices').set_defaults(f=cmd_devices)
     s.add_parser('kernel').set_defaults(f=cmd_kernel)
@@ -459,9 +493,12 @@ def main():
     l.set_defaults(f=cmd_log)
     s.add_parser('status').set_defaults(f=cmd_status)
     a = p.parse_args()
-    global DEVICE, CONF
-    if a.device and a.device != DEVICE:
-        DEVICE, CONF = a.device, load_device(a.device)
+    global DEVICE, TARGET, CONF
+    if (a.device and a.device != DEVICE) or (a.target and a.target != TARGET):
+        DEVICE, TARGET = a.device or DEVICE, a.target or TARGET
+        CONF = load_device(DEVICE, TARGET)
+    if TARGET != 'ios' and a.cmd in IOS_ONLY:
+        sys.exit('ak: %s is an ios command; target %s builds only: firmware, fwboot, status, devices' % (a.cmd, TARGET))
     a.f(a)
 
 

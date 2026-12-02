@@ -88,3 +88,11 @@ files = [
 ]
 # made at build time: the carriers' configuration packed into one file
 carrierconfig = "fw-modem-akita/carrierconfig"
+
+# The woa64 target (./ak --target woa64 ...): Windows on ARM64 on this phone. When it is chosen, ak merges these
+# [target.woa64] tables over this file; everything not named here stays as above. Output: out/akita-woa64/.
+# ("woa64", not "woa": "woa" also names 32-bit ARM Windows.)
+[target.woa64.firmware]
+package  = "akitawoa64Pkg"             # firmware/Platforms/<vendor>/<package>: akitaPkg plus the Woa64* drivers
+config   = "akitawoa64.toml"           # firmware/Resources/Configs/<config>
+kernel   = "akitawoa64-kernel"         # what build_uefi.py leaves in Build/<package>/

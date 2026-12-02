@@ -3,6 +3,9 @@
 
 # the device ak works for unless told otherwise (ak --device NAME ..., or AKIOS_DEVICE=NAME)
 device = "akita"
+# what ak builds for it unless told otherwise (ak --target ios|woa64, or AKIOS_TARGET=...): ios is AkIOS itself,
+# woa64 Windows on ARM64 (devices/<name>/device.toml [target.woa64])
+target = "ios"
 
 [paths]
 xnu      = "xnu"                       # our XNU fork (Apple's tag first, our commits on top)

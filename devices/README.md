@@ -11,9 +11,30 @@ directory here with its `device.toml`, which `ak` merges over akios.toml (the de
 What ak makes for a device goes to `out/<device>/`; its private data (never in git) is in its `[device] data`
 directory: `usb_serial` (the phone's USB serial number, one line) and `firmware/` (the vendor's files, `fw-*/`).
 
-| Device | Phone | SoC | State |
-|---|---|---|---|
-| `akita` | Google Pixel 8a | Tensor G3 (zuma) | boots iOS 27.2.1 |
+| Device | Phone | SoC | Targets | State |
+|---|---|---|---|---|
+| `akita` | Google Pixel 8a | Tensor G3 (zuma) | `ios`, `woa64` | `ios` boots iOS 27.2.1; `woa64` firmware bring-up |
+
+## Targets
+
+What `ak` builds for a phone is its **target**: `./ak --target ios|woa64 ...`, or `AKIOS_TARGET=...`, else
+akios.toml's `target` (`ios`).
+
+- `ios`: AkIOS itself (XNU, the RAM disk, the ESP with UniXNU and DarwinBoot, the device's `[firmware]`). Every
+  command. Output in `out/<device>/`.
+- `woa64`: Windows on ARM64. A device that has it describes it in `[target.woa64.*]` tables of its `device.toml`;
+  `ak` merges them over the device's own tables when the target is chosen (akita's changes only `[firmware]`: the
+  `akitawoa64Pkg` firmware package, akitaPkg plus `Woa64*` drivers). Commands: `firmware`, `fwboot`, `status`,
+  `devices`; the others are iOS-only and refuse. Output in `out/<device>-woa64/`, logs named `woa64-<command>-...`.
+  ("woa64", not "woa": "woa" also names 32-bit ARM Windows.)
+
+Windows work never changes the `ios` target: its firmware package stays as it is (the `ios` firmware build of akita
+is byte-identical with or without the woa64 target).
+
+```
+./ak devices                          # akita  ...  targets: [ios], woa64   ([..] = the one ak works for)
+./ak --target woa64 firmware          # out/akita-woa64/firmware.img
+```
 
 ## Adding a Pixel
 

@@ -1,18 +1,20 @@
 # Using ak and the tools
 
 `./ak` builds, flashes and watches AkIOS. Every command works for one device: akios.toml's `device`, or
-`./ak --device NAME ...`, or `AKIOS_DEVICE=NAME`. What it makes goes to `out/<device>/`; every run's log goes to
+`./ak --device NAME ...`, or `AKIOS_DEVICE=NAME`; and for one target: `ios` (AkIOS, the default) or `woa64`
+(Windows on ARM64: firmware only so far), from `./ak --target ...`, `AKIOS_TARGET`, or akios.toml's `target`
+(see [../devices/README.md](../devices/README.md#targets)). What it makes goes to `out/<device>/`; every run's log goes to
 `[paths] logs/<command>-<time>/` (default `~/akita/logs/ak`).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `ak devices` | the devices ak knows (`devices/*/device.toml`); `*` marks the one it works for |
+| `ak devices` | the devices ak knows (`devices/*/device.toml`) and their targets; `*` marks the one it works for |
 | `ak toolchain` | (re)makes `.cache/toolchain` from `tools/toolchain` (the kernel's cross toolchain) |
 | `ak kernel` | configures the kernel's drivers from the device's `[kernel] drivers`, builds XNU from `xnu/`: `kernel`, `kernel.full` |
 | `ak loader` | builds the UEFI loader from `loader/`: `UniXNU.efi`, `DarwinBoot.efi`, `Fat.efi` |
-| `ak firmware` | builds the device's EDK2 firmware (Mu-Silicium + `firmware/`) into `firmware.img`, as its bootloader wants it |
+| `ak firmware` | builds the device's EDK2 firmware (Mu-Silicium + `firmware/`) into `firmware.img`, as its bootloader wants it (`--target woa64`: the device's woa64 firmware package, into `out/<device>-woa64/`) |
 | `ak fwboot NAME` | RAM-boots `firmware.img` once (`fastboot boot`) and keeps its log |
 | `ak userland [--oslog LABELS]` | builds `akios.apfs`, the RAM disk, from `userland/userland.toml`; `--oslog`: those launchd jobs' os_log goes to the console |
 | `ak esp [--quiet] [--flash] [--speaker] [ARGS]` | builds `esp.img` / `esp.simg`: UniXNU, DarwinBoot, the kernel, its device tree, the RAM disk; ARGS are extra boot arguments |
