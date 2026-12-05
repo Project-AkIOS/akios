@@ -116,7 +116,9 @@ work directory mapped in):
 
 `ak images` splits the FFU by its GPT (`woa64/tools/ffu2parts.py`), puts `woa64/<device>/oem/BCD` into the EFIESP
 (test signing, no debugger, no failed-boot counting: [woa64/akita/oem/README.md](../woa64/akita/oem/README.md)),
-clears the dirty flag ImageApp leaves on MainOS, and makes the sparse images fastboot wants (4096-byte blocks).
+clears the dirty flag ImageApp leaves on MainOS, and makes the sparse images fastboot wants (4096-byte blocks). It
+checks that the FFU's partition GUIDs match those DeviceLayout.xml pins: only partition contents are flashed, so the
+image must name the phone's partitions by their GUIDs ([woa64/akita/oem/README.md](../woa64/akita/oem/README.md#partition-guids)).
 
 Logs: every run's in `[paths] logs/woa64-<command>-<time>/` (for `ffu`: PkgGen, FeatureMerger and ImageApp's own).
 `ak ffu --keep` leaves the Sandbox running at the end, to look around in it.
@@ -125,6 +127,7 @@ Logs: every run's in `[paths] logs/woa64-<command>-<time>/` (for `ffu`: PkgGen, 
 
 The firmware is RAM-booted (`ak fwboot`): the phone's own boot slots and Android stay as they are. Windows needs
 partitions named `EFIESP`, `MainOS` and `Data` on the phone's UFS, which `ak flash` writes by name. Making them is a
-one-time step done by hand (ak never writes partition tables); a device's notes say how.
+one-time step done by hand (ak never writes partition tables): for akita, see
+[woa64/akita/README.md](../woa64/akita/README.md#partitions). On akita they replace the ios target's partitions.
 
 `ak flash` writes Data only with `--data`: Windows keeps its user data and first-boot state there.

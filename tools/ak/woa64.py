@@ -306,6 +306,7 @@ def ffu(a):
         sys.exit('ak: the image build failed (%s); logs in %s' % (last, d))
     out = os.path.join(ak.path('out'), ak.DEVICE + '.ffu')
     shutil.copy(os.path.join(F, ak.DEVICE + '.ffu'), out)
+    os.remove(os.path.join(F, ak.DEVICE + '.ffu'))       # 2 GB: the copy in out/ is the one ak uses
     ak.say('FFU:', out, '(logs:', d + ')')
 
 
@@ -318,15 +319,44 @@ def images(a):
     log = os.path.join(d, 'images.log')
     ak.say('splitting', src)
     ak.sh(['python3', repo('tools', 'ffu2parts.py'), src, out], log=log)
-    # EFIESP: our BCD (test signing, no debugger, no failed-boot counting: woa64/<device>/oem/README.md)
+    # partitions DeviceLayout.xml gives an Id (Data: MainOS mounts it by GUID) must have it in the FFU: the phone's GPT
+    # has the same GUIDs
+    guids = partition_guids(log)
+    for name, want in pinned_guids().items():
+        if guids.get(name) != want:
+            sys.exit("ak: the FFU's %s partition has GUID %s, DeviceLayout.xml says %s" % (name, guids.get(name), want))
+    # EFIESP: our BCD (test signing, no debugger, no failed-boot counting, and the phone's MainOS and EFIESP partition
+    # GUIDs: woa64/<device>/oem/README.md)
+    bcd = repo(ak.CONF['image']['oem'], 'BCD')
     esp = os.path.join(out, 'EFIESP.img')
-    ak.sh(['mcopy', '-o', '-i', esp, repo(ak.CONF['image']['oem'], 'BCD'), '::/EFI/Microsoft/boot/BCD'], log=log,
+    ak.sh(['mcopy', '-o', '-i', esp, bcd, '::/EFI/Microsoft/boot/BCD'], log=log,
           env=dict(os.environ, MTOOLS_SKIP_CHECK='1'))
     # MainOS: ImageApp leaves the NTFS volume marked dirty
     ak.sh(['ntfsfix', '-d', os.path.join(out, 'MainOS.img')], log=log)
     for p in ('EFIESP', 'MainOS', 'Data'):
         ak.sh(['img2simg', os.path.join(out, p + '.img'), os.path.join(out, p + '.simg'), '4096'], log=log)
         ak.say('%-7s %s.simg (%d MiB)' % (p, os.path.join(out, p), os.path.getsize(os.path.join(out, p + '.simg')) >> 20))
+
+
+def pinned_guids():
+    """{partition: GUID} for the partitions the device's DeviceLayout.xml gives an Id"""
+    import uuid
+    import xml.etree.ElementTree as ET
+    ns = '{http://schemas.microsoft.com/embedded/2004/10/ImageUpdate}'
+    root = ET.parse(repo(ak.CONF['image']['oem'], 'DeviceLayout.xml')).getroot()
+    return {p.findtext(ns + 'Name'): uuid.UUID(p.findtext(ns + 'Id').strip('{}'))
+            for p in root.iter(ns + 'Partition') if p.find(ns + 'Id') is not None}
+
+
+def partition_guids(log):
+    """the FFU's partition GUIDs by name, from ffu2parts' listing in LOG"""
+    import re, uuid
+    found = {}
+    for line in open(log, errors='replace'):
+        m = re.match(r'(\S+)\s+lba .* guid ([0-9a-f-]{36})', line)
+        if m:
+            found[m.group(1)] = uuid.UUID(m.group(2))
+    return found
 
 
 def flash(a):
