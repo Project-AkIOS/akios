@@ -5,3 +5,5 @@
 /work/
 /.cache/
 __pycache__/
+# a developer's own settings (merged over akios.toml)
+/local.toml

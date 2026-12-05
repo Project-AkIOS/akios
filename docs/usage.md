@@ -2,7 +2,7 @@
 
 `./ak` builds, flashes and watches AkIOS. Every command works for one device: akios.toml's `device`, or
 `./ak --device NAME ...`, or `AKIOS_DEVICE=NAME`; and for one target: `ios` (AkIOS, the default) or `woa64`
-(Windows on ARM64: firmware only so far), from `./ak --target ...`, `AKIOS_TARGET`, or akios.toml's `target`
+(Windows 10 Mobile on ARM64: [woa64.md](woa64.md)), from `./ak --target ...`, `AKIOS_TARGET`, or akios.toml's `target`
 (see [../devices/README.md](../devices/README.md#targets)). What it makes goes to `out/<device>/`; every run's log goes to
 `[paths] logs/<command>-<time>/` (default `~/akita/logs/ak`).
 
@@ -20,6 +20,7 @@
 | `ak esp [--quiet] [--flash] [--speaker] [ARGS]` | builds `esp.img` / `esp.simg`: UniXNU, DarwinBoot, the kernel, its device tree, the RAM disk; ARGS are extra boot arguments |
 | `ak log [--kernel] [--secs N]` | the phone's console log (or the kernel's) over the USB cable |
 | `ak status` | where the phone is: fastboot, iOS (usbmux) or Android (adb) |
+| `ak drivers`, `ak ffu`, `ak images`, `ak flash`, `ak doctor` | woa64 only: the Windows drivers, image and partitions ([woa64.md](woa64.md)) |
 
 ## Test and everyday images
 

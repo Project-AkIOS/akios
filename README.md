@@ -28,6 +28,7 @@ This repository is the umbrella: the build tool `ak`, the device descriptions, a
 | `mesa/` | [mesa](https://github.com/Project-AkIOS/mesa) | Mesa as the Metal core builds it: the panfrost compiler and the AIR front end (`src/compiler/air`), our changes as commits on a release ([mesa/AKIOS.md](mesa/AKIOS.md)) |
 | `loader/` | [loader](https://github.com/Project-AkIOS/loader) | the UEFI boot manager (UniXNU) and XNU loader (DarwinBoot) on the phone's ESP |
 | `firmware/` | [firmware](https://github.com/Project-AkIOS/firmware) | the EDK2 firmware for the phone's boot slot (built inside Mu-Silicium) |
+| `woa64/` | [woa64](https://github.com/Project-AkIOS/woa64) | the woa64 target (Windows 10 Mobile on ARM64): Windows drivers, OEM packages, image inputs ([docs/woa64.md](docs/woa64.md)) |
 | `devices/` | (here) | one `device.toml` per phone: [devices/README.md](devices/README.md) |
 | `tools/` | (here) | `ak` (tools/ak), the kernel toolchain's sources, APFS writer/reader, IPSW unpacking, phone and shared-cache tools |
 
@@ -45,6 +46,7 @@ Setting up a machine and a phone the first time takes more than that: read
 
 - [docs/usage.md](docs/usage.md): every `ak` command, test and everyday images, boot arguments, logs, the phone tools
 - [docs/architecture.md](docs/architecture.md): how AkIOS boots and how its pieces fit together
+- [docs/woa64.md](docs/woa64.md): the woa64 target, Windows 10 Mobile on ARM64, and the Windows tools it needs (Visual Studio, SDK, WDK versions)
 - [devices/README.md](devices/README.md): adding another Pixel
 - [CREDITS.md](CREDITS.md): the work AkIOS is built on, and its licences
 

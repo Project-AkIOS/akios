@@ -96,3 +96,15 @@ carrierconfig = "fw-modem-akita/carrierconfig"
 package  = "akitawoa64Pkg"             # firmware/Platforms/<vendor>/<package>: akitaPkg plus the Woa64* drivers
 config   = "akitawoa64.toml"           # firmware/Resources/Configs/<config>
 kernel   = "akitawoa64-kernel"         # what build_uefi.py leaves in Build/<package>/
+
+[target.woa64.drivers]
+dir   = "akita"                        # woa64/<dir>: this phone's drivers (one directory and .vcxproj each)
+build = ["Woa64Display", "Woa64Wdt", "Woa64Ufs"]
+
+[target.woa64.image]
+oem        = "akita/oem"               # woa64/<oem>: package definitions, feature manifest, OEMInput.xml, BCD
+packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64Display"]
+fm         = "akitaFM.xml"             # the feature manifest FeatureMerger merges
+fmid       = "AKITA"
+resolution = "1080x1920"               # the kit's nearest resolution (the panel is 1080 x 2400)
+flash      = ["EFIESP", "MainOS"]      # what `ak flash` writes (Data only with --data)

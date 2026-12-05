@@ -13,7 +13,7 @@ directory: `usb_serial` (the phone's USB serial number, one line) and `firmware/
 
 | Device | Phone | SoC | Targets | State |
 |---|---|---|---|---|
-| `akita` | Google Pixel 8a | Tensor G3 (zuma) | `ios`, `woa64` | `ios` boots iOS 27.2.1; `woa64` firmware bring-up |
+| `akita` | Google Pixel 8a | Tensor G3 (zuma) | `ios`, `woa64` | `ios` boots iOS 27.2.1; `woa64` Windows 10 Mobile bring-up (kernel and services run) |
 
 ## Targets
 
@@ -23,9 +23,11 @@ akios.toml's `target` (`ios`).
 - `ios`: AkIOS itself (XNU, the RAM disk, the ESP with UniXNU and DarwinBoot, the device's `[firmware]`). Every
   command. Output in `out/<device>/`.
 - `woa64`: Windows on ARM64. A device that has it describes it in `[target.woa64.*]` tables of its `device.toml`;
-  `ak` merges them over the device's own tables when the target is chosen (akita's changes only `[firmware]`: the
-  `akitawoa64Pkg` firmware package, akitaPkg plus `Woa64*` drivers). Commands: `firmware`, `fwboot`, `status`,
-  `devices`; the others are iOS-only and refuse. Output in `out/<device>-woa64/`, logs named `woa64-<command>-...`.
+  `ak` merges them over the device's own tables when the target is chosen (akita's: `[firmware]`, the
+  `akitawoa64Pkg` firmware package, akitaPkg plus `Woa64*` drivers; `[drivers]`, its Windows drivers in the woa64
+  submodule; `[image]`, its OEM packages and image). Commands: `firmware`, `fwboot`, `status`, `devices`, `drivers`,
+  `ffu`, `images`, `flash`, `doctor` ([../docs/woa64.md](../docs/woa64.md)); the iOS ones refuse. Output in
+  `out/<device>-woa64/`, logs named `woa64-<command>-...`.
   ("woa64", not "woa": "woa" also names 32-bit ARM Windows.)
 
 Windows work never changes the `ios` target: its firmware package stays as it is (the `ios` firmware build of akita

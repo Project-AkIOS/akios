@@ -16,3 +16,6 @@
 [submodule "mesa"]
 	path = mesa
 	url = https://github.com/Project-AkIOS/mesa.git
+[submodule "woa64"]
+	path = woa64
+	url = https://github.com/Project-AkIOS/woa64.git

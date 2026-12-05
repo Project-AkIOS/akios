@@ -1,0 +1,394 @@
+"""ak's woa64 commands: Windows 10 Mobile (build 14901, ARM64) for the phone, on the akitawoa64 firmware.
+
+  drivers   build the device's drivers (woa64/<dir>/) with Visual Studio 2017's MSBuild and sign them with the
+            adaptation kit's OEM test certificate: out/<device>-woa64/drivers/
+  ffu       build the OEM packages, merge the feature manifest and run ImageApp, all in Windows Sandbox:
+            out/<device>-woa64/<device>.ffu
+  images    split the FFU into partition images (EFIESP with our BCD, MainOS, Data) and their sparse forms (.simg)
+  flash     write the sparse images to the phone's partitions of the same names (fastboot flash by GPT label)
+  doctor    check the Windows-side tools, kits and certificates ([woa64] in akios.toml / local.toml)
+
+The Windows tools run through WSL's interop; their inputs and outputs are under [woa64] work, a Windows directory on
+the same drive as the kit (msroot is a hard-link copy of the kit's MSPackages). docs/woa64.md has the versions.
+"""
+import contextlib, os, secrets, shutil, subprocess, sys, tempfile, time
+
+ak = None          # the ak module (tools/ak/__main__.py), set by run()
+
+COMMANDS = ('drivers', 'ffu', 'images', 'flash', 'doctor')
+OEM_VERSION = '10.0.14901.0'        # our packages
+PHONEFM_VERSION = '10.0.14901.1000'  # the kit's Microsoft.PhoneFM, repacked without the guest packages
+
+
+def run(module, a):
+    global ak
+    ak = module
+    {'drivers': drivers, 'ffu': ffu, 'images': images, 'flash': flash, 'doctor': doctor}[a.cmd](a)
+
+
+# ---- configuration ----------------------------------------------------------------------------------------------------
+def conf():
+    return ak.CONF['woa64']
+
+
+def repo(*parts):
+    return os.path.join(ak.ROOT, conf()['repo'], *parts)
+
+
+def wsl(winpath):
+    """a Windows path (C:\\...) as WSL sees it"""
+    return subprocess.run(['wslpath', '-u', winpath], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def win(path):
+    return subprocess.run(['wslpath', '-w', path], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def work(*parts):
+    w = conf()['work']
+    if ' ' in w:
+        sys.exit('ak: [woa64] work must not contain spaces (%s): MSBuild and the Sandbox script get it unquoted' % w)
+    return os.path.join(wsl(w), *parts)
+
+
+def kits(*parts):
+    return os.path.join(wsl(conf()['kits']), *parts)
+
+
+def fill(text, **values):
+    """a template from woa64/: @NAME@ replaced by values[NAME]"""
+    for k, v in values.items():
+        text = text.replace('@%s@' % k, v)
+    return text
+
+
+def fresh(d):
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    return d
+
+
+# ---- firmware ---------------------------------------------------------------------------------------------------------
+@contextlib.contextmanager
+def without_wdat(module):
+    """the firmware's ACPI tables without WDAT, for one build (`ak --target woa64 firmware --no-wdat`, a bring-up
+    experiment): Windows' HAL then has no watchdog to run, so a running but silent kernel gets the bootloader watchdog's
+    warm reset about 60 s after ExitBootServices, which keeps RAM and pstore. The INF is put back afterwards."""
+    global ak
+    ak = module
+    f = ak.CONF['firmware']
+    inf = os.path.join(ak.ROOT, 'firmware', 'Platforms', ak.CONF['device']['vendor'], f['package'], 'AcpiTables',
+                       'AcpiTables.inf')
+    text, line = open(inf).read(), '\n  ASL|WDAT.aml'
+    if line not in text:
+        sys.exit('ak: %s lists no WDAT.aml' % inf)
+    open(inf, 'w').write(text.replace(line, '\n#  ASL|WDAT.aml    (ak firmware --no-wdat: put back after the build)'))
+    try:
+        yield
+    finally:
+        open(inf, 'w').write(text)
+
+
+# ---- drivers ----------------------------------------------------------------------------------------------------------
+def kitsign(src, dst, log):
+    """sign SRC with the kit's OEM test certificate (chains to "Windows Phone OEM Root 2013 (TEST ONLY)", which the
+    image's CODEINTEGRITY_TEST policy trusts). The certificate expired; osslsigncode does not check dates and neither
+    does kernel code integrity, signtool refuses."""
+    certs = kits('Tools', 'certificates')
+    with tempfile.TemporaryDirectory() as t:
+        bare, pem = os.path.join(t, 'unsigned.sys'), os.path.join(t, 'intermediate.pem')
+        if ak.sh(['osslsigncode', 'remove-signature', '-in', src, '-out', bare], log=log, check=False) != 0:
+            shutil.copy(src, bare)
+        ak.sh(['openssl', 'x509', '-inform', 'DER', '-in', os.path.join(certs, 'OEM_Intermediate_Cert.cer'), '-out', pem],
+              log=log)
+        if os.path.exists(dst):
+            os.remove(dst)
+        ak.sh(['osslsigncode', 'sign', '-pkcs12', os.path.join(certs, 'OEM_Test_Cert_2013.pfx'), '-pass', '', '-ac', pem,
+               '-h', 'sha256', '-in', bare, '-out', dst], log=log)
+
+
+def drivers(a):
+    d, dev = ak.rundir('drivers'), ak.CONF['drivers']
+    names = a.names or dev['build']
+    src = work('drivers')
+    # MSBuild wants its sources on a Windows drive: a fresh copy each time
+    shutil.rmtree(src, ignore_errors=True)
+    shutil.copytree(repo(dev['dir']), src, ignore=shutil.ignore_patterns('build', 'oem', '*.md'))
+    out = os.path.join(ak.path('out'), 'drivers')
+    os.makedirs(out, exist_ok=True)
+    built = os.path.join(src, 'build', 'ARM64', 'Release')
+    for n in names:
+        if n not in dev['build']:
+            sys.exit('ak: no driver %s (%s: %s)' % (n, dev['dir'], ', '.join(dev['build'])))
+        log = os.path.join(d, n + '.log')
+        ak.say('building', n, '(log:', log + ')')
+        ak.sh([wsl(conf()['msbuild']), win(os.path.join(src, n, n + '.vcxproj')), '-nologo', '-v:minimal',
+               '-p:Configuration=Release', '-p:Platform=ARM64', '-p:SolutionDir=' + win(src) + '\\'], log=log, cwd=src)
+        kitsign(os.path.join(built, n + '.sys'), os.path.join(out, n + '.sys'), log)
+        if os.path.exists(os.path.join(built, n + '.inf')):
+            shutil.copy(os.path.join(built, n + '.inf'), out)
+    ak.say('drivers (kit-signed):', out)
+
+
+# ---- the FFU (Windows Sandbox) ----------------------------------------------------------------------------------------
+def sandbox_running():
+    r = subprocess.run(['tasklist.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True)
+    return 'windowssandbox' in r.stdout.lower()
+
+
+def export_signing_cert(pfx, pwfile):
+    """the test-signing certificate (CurrentUser\\My, [woa64] sign) with its key, for this run only: PkgGen, FeatureMerger
+    and ImageApp sign catalogs with it inside the Sandbox. A random password; both files are deleted afterwards."""
+    if not conf()['sign']:
+        sys.exit('ak: no [woa64] sign (your test-signing certificate\'s thumbprint) in local.toml: docs/woa64.md')
+    pw = secrets.token_hex(16)
+    ps = ("$p = ConvertTo-SecureString -String '%s' -Force -AsPlainText; "
+          "Export-PfxCertificate -Cert Cert:\\CurrentUser\\My\\%s -FilePath '%s' -Password $p | Out-Null"
+          % (pw, conf()['sign'], win(pfx)))
+    if subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps]).returncode != 0:
+        sys.exit('ak: could not export the signing certificate %s from CurrentUser\\My (ak --target woa64 doctor)'
+                 % conf()['sign'])
+    with open(pwfile, 'w') as f:
+        f.write(pw)
+
+
+def sandbox_script(F, M, packages, fm, keep):
+    """the batch file the Sandbox runs at logon (Windows paths: the work directory is mapped to the same path)"""
+    img, oem = ak.CONF['image'], 'C:\\wdk\\Tools\\bin\\i386'
+    L = ['@echo off', 'setlocal',
+         'set F=' + F, 'set M=' + M, 'set S=%F%\\status.txt', 'set L=%F%\\logs\\sandbox.log', 'set W=' + oem,
+         '> "%S%" echo certs',
+         'set /p PW=<"%F%\\sign.pw"',
+         'certutil -f -p %PW% -user -importpfx "%F%\\sign.pfx" NoRoot >> "%L%" 2>&1',
+         'set PW=',
+         # PkgGen and FeatureMerger sign with SIGNTOOL_SIGN; the kit's own OEM test certificates have expired
+         'set SIGN_WITH_TIMESTAMP=0',
+         'set SIGNTOOL_SIGN=/s my /sha1 %s /fd SHA256' % conf()['sign'],
+         'set SIGNTOOL_OEM_SIGN=%SIGNTOOL_SIGN%',
+         'set PATH=%W%;C:\\wdk\\bin\\10.0.16299.0\\x86;%PATH%',
+         '> "%S%" echo pkggen', 'cd /d "%F%\\src"']
+    for p in packages:
+        L += ['"%%W%%\\pkggen.exe" %s.pkg.xml /output:"%%F%%\\pkgs" /cpu:arm64 /version:%s /config:"%%W%%\\pkggen.cfg.xml" '
+              '/onecore:true >> "%%L%%" 2>&1' % (p, OEM_VERSION),
+              'if errorlevel 1 (> "%%S%%" echo done pkggen-%s & goto end)' % p]
+    L += ['cd /d "%F%\\phonefm"',
+          '"%%W%%\\pkggen.exe" Microsoft.PhoneFM.pkg.xml /output:"%%F%%\\phonefm\\out" /cpu:arm64 /version:%s '
+          '/config:"%%W%%\\pkggen.cfg.xml" /onecore:true >> "%%L%%" 2>&1' % PHONEFM_VERSION,
+          'if errorlevel 1 (> "%S%" echo done pkggen-phonefm & goto end)',
+          # msroot's files are hard links to the kit's: delete before copying, never write through one
+          'del /f "%M%\\Merged\\arm64\\fre\\Microsoft.PhoneFM.cab" 2>nul',
+          'copy /y "%F%\\phonefm\\out\\Microsoft.PhoneFM.cab" "%M%\\Merged\\arm64\\fre\\Microsoft.PhoneFM.cab" >> "%L%"',
+          '> "%S%" echo featuremerger', 'cd /d "%F%"',
+          '"%%W%%\\FeatureMerger.exe" "%%F%%\\%s" "%%F%%\\merged" %s "%%F%%\\mergedfm" /FMID:%s /Languages:en-us '
+          '/Resolutions:%s /variables:_cputype=arm64;buildtype=fre;releasetype=production /OwnerType:OEM '
+          '/OwnerName:AkiWP +ConvertToCBS >> "%%L%%" 2>&1' % (fm, OEM_VERSION, img['fmid'], img['resolution']),
+          'if errorlevel 1 (> "%S%" echo done featuremerger & goto end)',
+          # ImageApp: the WDK's tools with the 15063 imaging tools over them, and the OS's own wimgapi
+          '> "%S%" echo copying',
+          'xcopy /e /i /y /q C:\\wdk\\Tools\\bin\\i386 C:\\tools >nul',
+          'xcopy /e /i /y /q C:\\wdk15\\Tools\\bin\\i386 C:\\tools >nul',
+          'del /f C:\\tools\\wimgapi.dll 2>nul',
+          'set PATH=C:\\tools;C:\\wdk\\bin\\10.0.16299.0\\x86;%PATH%',
+          '> "%S%" echo imageapp',
+          'C:\\tools\\ImageApp.exe "%%F%%\\%s.ffu" "%%F%%\\OEMInput.xml" "%%M%%" /CPUType:ARM64 > "%%F%%\\logs\\imageapp.log" 2>&1'
+          % ak.DEVICE,
+          'set RC=%ERRORLEVEL%',
+          'xcopy /e /i /y /q C:\\Windows\\Logs "%F%\\logs\\WinLogs" >nul 2>&1',
+          '> "%S%" echo done %RC%',
+          ':end']
+    if not keep:
+        L.append('shutdown /s /t 5')
+    return '\r\n'.join(L) + '\r\n'
+
+
+def sandbox_config(F):
+    c = conf()
+
+    def mapped(host, sandbox, ro):
+        return ('    <MappedFolder><HostFolder>%s</HostFolder><SandboxFolder>%s</SandboxFolder><ReadOnly>%s</ReadOnly>'
+                '</MappedFolder>' % (host, sandbox, 'true' if ro else 'false'))
+    return '\r\n'.join([
+        '<Configuration>', '  <Networking>Disable</Networking>', '  <MemoryInMB>%d</MemoryInMB>' % c.get('sandbox_mb', 8192),
+        '  <MappedFolders>', mapped(c['kits'], 'C:\\wdk', True), mapped(c['kits15063'], 'C:\\wdk15', True),
+        mapped(c['work'], c['work'], False), '  </MappedFolders>',
+        '  <LogonCommand><Command>cmd /c %s\\sandbox.cmd</Command></LogonCommand>' % F, '</Configuration>', ''])
+
+
+def msroot():
+    """[woa64] work/msroot: the kit's MSPackages as hard links (made once), ImageApp's package root"""
+    M, kit = work('msroot'), os.path.join(wsl(conf()['kit']), 'MSPackages')
+    if not os.path.isdir(M):
+        ak.say('linking the kit\'s MSPackages into', M)
+        tmp = M + '.tmp'
+        shutil.rmtree(tmp, ignore_errors=True)
+        if subprocess.run(['cp', '-al', kit, tmp]).returncode != 0:
+            sys.exit('ak: could not hard-link %s into %s: [woa64] work must be on the kit\'s drive' % (kit, tmp))
+        os.rename(tmp, M)
+    cab = os.path.join(M, 'Merged', 'arm64', 'fre', 'Microsoft.PhoneFM.cab')
+    if os.path.lexists(cab):
+        os.remove(cab)               # unlink: the Sandbox puts the repacked one there
+    return M
+
+
+def ffu(a):
+    d, dev, img = ak.rundir('ffu'), ak.CONF['drivers'], ak.CONF['image']
+    if sandbox_running():
+        sys.exit('ak: Windows Sandbox is already running (only one may run): close it first')
+    drv = os.path.join(ak.path('out'), 'drivers')
+    missing = [n for n in dev['build'] if not os.path.exists(os.path.join(drv, n + '.sys'))]
+    if missing:
+        sys.exit('ak: no %s in %s: run `ak --target woa64 drivers` first' % (', '.join(missing), drv))
+    F = fresh(work('ffu'))
+    for sub in ('src', 'pkgs', 'merged', 'mergedfm', 'fm', 'phonefm', 'logs'):
+        os.makedirs(os.path.join(F, sub))
+    Fw, oem = win(F), repo(img['oem'])
+    # the package sources and the signed drivers (each in its own directory, as the package files name them)
+    for f in os.listdir(oem):
+        if f.endswith('.xml') and f not in (img['fm'], 'OEMInput.xml'):
+            shutil.copy(os.path.join(oem, f), os.path.join(F, 'src'))
+    for n in dev['build']:
+        os.makedirs(os.path.join(F, 'src', n))
+        for ext in ('.sys', '.inf'):
+            if os.path.exists(os.path.join(drv, n + ext)):
+                shutil.copy(os.path.join(drv, n + ext), os.path.join(F, 'src', n))
+    open(os.path.join(F, img['fm']), 'w').write(fill(open(os.path.join(oem, img['fm'])).read(), PKGS=Fw + '\\pkgs'))
+    # the kit's feature manifests without the ARM32 guest packages: MSOptionalFeatures as an extra FM, MicrosoftPhoneFM
+    # repacked into Microsoft.PhoneFM.cab (ImageApp reads that one from the package root)
+    kit, log = wsl(conf()['kit']), os.path.join(d, 'prepare.log')
+    noguest = os.path.join(F, 'fm', 'MSNonProductionPartnerShareFM.xml')
+    ak.sh(['python3', repo('tools', 'fm-noguest.py'), os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml'),
+           noguest], log=log)
+    with tempfile.TemporaryDirectory() as t:
+        ak.sh(['cabextract', '-q', '-d', t, '-F', '*MicrosoftPhoneFM.xml',
+               os.path.join(kit, 'MSPackages', 'Merged', 'arm64', 'fre', 'Microsoft.PhoneFM.cab')], log=log)
+        found = [os.path.join(r, f) for r, _, fs in os.walk(t) for f in fs if f.lower() == 'microsoftphonefm.xml']
+        if not found:
+            sys.exit('ak: no MicrosoftPhoneFM.xml in the kit\'s Microsoft.PhoneFM.cab')
+        ak.sh(['python3', repo('tools', 'fm-noguest.py'), found[0], os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml')],
+              log=log)
+    shutil.copy(repo('tools', 'phonefm', 'Microsoft.PhoneFM.pkg.xml'), os.path.join(F, 'phonefm'))
+    open(os.path.join(F, 'OEMInput.xml'), 'w').write(fill(open(os.path.join(oem, 'OEMInput.xml')).read(),
+                                                         NOGUEST_FM=win(noguest), BSP_FM=Fw + '\\mergedfm\\' + img['fm']))
+    M = msroot()
+    packages = img['packages']
+    open(os.path.join(F, 'sandbox.cmd'), 'w', newline='').write(sandbox_script(Fw, win(M), packages, img['fm'], a.keep))
+    open(os.path.join(F, 'ffu.wsb'), 'w', newline='').write(sandbox_config(Fw))
+    pfx, pw, status = os.path.join(F, 'sign.pfx'), os.path.join(F, 'sign.pw'), os.path.join(F, 'status.txt')
+    try:
+        export_signing_cert(pfx, pw)
+        ak.say('starting Windows Sandbox (packages, feature manifest, ImageApp; about 10 minutes)')
+        # opened by the desktop's shell: started as a child of WSL (powershell.exe Start-Process), the Sandbox's VM
+        # never boots
+        subprocess.run(['explorer.exe', win(os.path.join(F, 'ffu.wsb'))])     # (explorer's exit status means nothing)
+        t0, last = time.time(), None
+        while True:
+            s = open(status, errors='replace').read().strip() if os.path.exists(status) else ''
+            if s and s != 'certs' and os.path.exists(pfx):
+                os.remove(pfx)                  # imported: not needed on disk any more
+                os.remove(pw)
+            if s != last:
+                ak.say('sandbox: %s (%d s)' % (s or 'starting', time.time() - t0))
+                last = s
+            if s.startswith('done'):
+                break
+            if time.time() - t0 > a.timeout:
+                sys.exit('ak: the Sandbox did not finish in %d s (status %r); logs in %s' % (a.timeout, s, F + '/logs'))
+            time.sleep(10)
+    finally:
+        for f in (pfx, pw):
+            if os.path.exists(f):
+                os.remove(f)
+    for f in os.listdir(F):
+        if f.endswith(('.log', '.xml', '.txt', '.cmd')):
+            shutil.copy(os.path.join(F, f), d)
+    shutil.copytree(os.path.join(F, 'logs'), os.path.join(d, 'logs'), dirs_exist_ok=True)
+    if last != 'done 0':
+        sys.exit('ak: the image build failed (%s); logs in %s' % (last, d))
+    out = os.path.join(ak.path('out'), ak.DEVICE + '.ffu')
+    shutil.copy(os.path.join(F, ak.DEVICE + '.ffu'), out)
+    ak.say('FFU:', out, '(logs:', d + ')')
+
+
+# ---- partition images ---------------------------------------------------------------------------------------------
+def images(a):
+    d, out = ak.rundir('images'), ak.path('out')
+    src = a.ffu or os.path.join(out, ak.DEVICE + '.ffu')
+    if not os.path.exists(src):
+        sys.exit('ak: no %s: run `ak --target woa64 ffu` first' % src)
+    log = os.path.join(d, 'images.log')
+    ak.say('splitting', src)
+    ak.sh(['python3', repo('tools', 'ffu2parts.py'), src, out], log=log)
+    # EFIESP: our BCD (test signing, no debugger, no failed-boot counting: woa64/<device>/oem/README.md)
+    esp = os.path.join(out, 'EFIESP.img')
+    ak.sh(['mcopy', '-o', '-i', esp, repo(ak.CONF['image']['oem'], 'BCD'), '::/EFI/Microsoft/boot/BCD'], log=log,
+          env=dict(os.environ, MTOOLS_SKIP_CHECK='1'))
+    # MainOS: ImageApp leaves the NTFS volume marked dirty
+    ak.sh(['ntfsfix', '-d', os.path.join(out, 'MainOS.img')], log=log)
+    for p in ('EFIESP', 'MainOS', 'Data'):
+        ak.sh(['img2simg', os.path.join(out, p + '.img'), os.path.join(out, p + '.simg'), '4096'], log=log)
+        ak.say('%-7s %s.simg (%d MiB)' % (p, os.path.join(out, p), os.path.getsize(os.path.join(out, p + '.simg')) >> 20))
+
+
+def flash(a):
+    out = ak.path('out')
+    parts = list(ak.CONF['image']['flash']) + (['Data'] if a.data else [])
+    for p in parts:
+        if not os.path.exists(os.path.join(out, p + '.simg')):
+            sys.exit('ak: no %s.simg: run `ak --target woa64 images` first' % p)
+    ak.to_bootloader()
+    for p in parts:
+        ak.say('flashing', p)
+        r = ak.fastboot('flash', p, os.path.join(out, p + '.simg'), timeout=1200)
+        if r.returncode != 0:
+            sys.exit('ak: fastboot flash %s failed: %s' % (p, r.stderr.strip()[-300:]))
+    ak.say('flashed %s; `ak --target woa64 fwboot NAME` starts the firmware' % ', '.join(parts))
+
+
+# ---- doctor -----------------------------------------------------------------------------------------------------------
+def file_version(path):
+    if not os.path.exists(path):
+        return None
+    r = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                        "(Get-Item '%s').VersionInfo.FileVersion" % win(path)], capture_output=True, text=True)
+    return r.stdout.strip() or '?'
+
+
+def doctor(a):
+    c, bad = conf(), 0
+
+    def check(what, ok, hint=''):
+        nonlocal bad
+        print('  %-4s %s%s' % ('ok' if ok else 'NO', what, '' if ok or not hint else '  -> ' + hint))
+        bad += not ok
+    print('Windows side ([woa64] in akios.toml, local.toml):')
+    msb = wsl(c['msbuild'])
+    check('Visual Studio 2017 MSBuild %s' % (file_version(msb) or ''), os.path.exists(msb), c['msbuild'])
+    check('VS 2017 ARM64 compiler', bool(subprocess.run(
+        ['bash', '-c', 'ls "%s"/../../../VC/Tools/MSVC/*/bin/Host*/arm64/cl.exe' % os.path.dirname(msb)],
+        capture_output=True).returncode == 0), 'Visual C++ compilers and libraries for ARM64')
+    for what, p in (('Windows SDK 10.0.16299', 'Include/10.0.16299.0/um/windows.h'),
+                    ('WDK 10.0.16299 (km headers)', 'Include/10.0.16299.0/km/wdm.h'),
+                    ('WDK 10.0.16299 ARM64 libraries', 'Lib/10.0.16299.0/km/arm64/ntoskrnl.lib'),
+                    ('PkgGen', 'Tools/bin/i386/pkggen.exe'), ('FeatureMerger', 'Tools/bin/i386/FeatureMerger.exe'),
+                    ('kit OEM test certificate', 'Tools/certificates/OEM_Test_Cert_2013.pfx')):
+        check(what, os.path.exists(kits(p)), os.path.join(c['kits'], p.replace('/', '\\')))
+    ia = os.path.join(wsl(c['kits15063']), 'Tools', 'bin', 'i386', 'ImageApp.exe')
+    check('15063 imaging tools (ImageApp %s)' % (file_version(ia) or ''), os.path.exists(ia), c['kits15063'])
+    kit = wsl(c['kit'])
+    check('14901 adaptation kit', all(os.path.isdir(os.path.join(kit, s)) for s in ('MSPackages', 'FMFiles')), c['kit'])
+    check('work directory on the kit\'s drive', c['work'][:2].lower() == c['kit'][:2].lower(), c['work'])
+    check('Windows Sandbox', os.path.exists('/mnt/c/Windows/System32/WindowsSandbox.exe'),
+          'turn on the Windows Sandbox feature')
+    r = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                        "$c = Get-Item Cert:\\CurrentUser\\My\\%s -ErrorAction SilentlyContinue; "
+                        "if ($c -and $c.HasPrivateKey) { 'yes' }" % c['sign']], capture_output=True, text=True)
+    check('signing certificate %s (CurrentUser\\My, with key)' % c['sign'], 'yes' in r.stdout,
+          'docs/woa64.md: signing certificate')
+    print('WSL side:')
+    for t in ('osslsigncode', 'openssl', 'cabextract', 'mcopy', 'ntfsfix', 'img2simg'):
+        check(t, shutil.which(t) is not None, 'docs/woa64.md: WSL packages')
+    for t in ('adb', 'fastboot'):
+        check('%s (%s)' % (t, ak.tool(t)), shutil.which(ak.tool(t)) is not None,
+              'platform-tools in PATH, or [tools] %s in local.toml' % t)
+    check('woa64 repository', os.path.isdir(repo(ak.CONF['drivers']['dir'])), 'git submodule update --init woa64')
+    sys.exit('ak: %d missing' % bad if bad else 0)

@@ -61,3 +61,15 @@ quiet_hours       = [22, 9]            # local time: speaker=0, restart into the
 # a flashed image has no kill switches: it is the owner's to use unplugged
 usb_lost_reboot   = 0
 test_reboot_after = 0
+
+[woa64]
+# the woa64 target's Windows side (docs/woa64.md): Windows paths, as Windows sees them; ak runs the tools through WSL's
+# interop. These are defaults: put your own in local.toml (a [woa64] table there wins; local.toml is not in git).
+repo      = "woa64"                                                    # drivers, OEM packages, image inputs (submodule)
+work      = 'C:\akios-woa64'                                           # MSBuild's and the Sandbox's work directory: no spaces, on the kit's drive
+msbuild   = 'C:\Program Files (x86)\Microsoft Visual Studio\2017\Community\MSBuild\15.0\Bin\MSBuild.exe'
+kits      = 'C:\Program Files (x86)\Windows Kits\10'                   # SDK 10.0.16299 + WDK 10.0.16299 (PkgGen, FeatureMerger, the kit's OEM test certificates)
+kits15063 = 'C:\WPKits\cptt15063\Windows Kits\10'                      # the Windows Phone 15063 imaging tools (ImageApp)
+kit       = 'C:\WPKits\14901'                                          # the 14901 adaptation kit: MSPackages, FMFiles
+sign      = ""                                                         # thumbprint of your test-signing certificate (CurrentUser\My)
+sandbox_mb = 8192

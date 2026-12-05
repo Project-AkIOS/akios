@@ -18,13 +18,22 @@
 ak --device NAME CMD works for another device (or AKIOS_DEVICE=NAME); what it makes goes to out/<device>/.
 ak --target TARGET CMD picks what is built for the phone (or AKIOS_TARGET=TARGET; default: akios.toml's target, ios):
   ios     iOS (XNU, the RAM disk, the ESP with UniXNU/DarwinBoot, the akitaPkg firmware): every command
-  woa64   Windows on ARM64: the device's [target.woa64] tables over its own (its firmware package); firmware, fwboot,
-          status, devices. Its output goes to out/<device>-woa64/. (woa64, not woa: woa is the 32-bit ARM Windows.)
+  woa64   Windows 10 Mobile (14901, ARM64): the device's [target.woa64] tables over its own (its firmware package,
+          drivers, image); firmware, fwboot, status, devices and these (docs/woa64.md):
+            ak firmware --no-wdat     the firmware without the WDAT table (a bring-up experiment)
+            ak drivers [NAME..]       build woa64/<device>'s drivers with VS 2017 and sign them with the kit's OEM test
+                                      certificate (out/<device>-woa64/drivers)
+            ak ffu [--keep]           OEM packages, feature manifest, ImageApp, in Windows Sandbox (<device>.ffu)
+            ak images [--ffu F]       EFIESP (with our BCD), MainOS, Data images from the FFU, and their .simg
+            ak flash [--data]         fastboot flash the EFIESP and MainOS partitions (and Data) by name
+            ak doctor                 check Visual Studio, the SDK, WDK, kits, signing certificate and WSL tools
+          Its output goes to out/<device>-woa64/. (woa64, not woa: woa is the 32-bit ARM Windows.)
 Every run's output goes to [paths] logs/<command>-<time>/ (logs/<target>-<command>-<time>/ for a target other than ios).
+Settings that are a developer's own (paths on their Windows side) go in local.toml, merged over akios.toml (not in git).
 """
-import argparse, datetime, os, re, struct, subprocess, sys, time
+import argparse, datetime, os, re, shutil, struct, subprocess, sys, time
 
-from . import adt, bootimg, fat, userland
+from . import adt, bootimg, fat, userland, woa64
 
 try:
     import tomllib
@@ -32,7 +41,6 @@ except ImportError:          # Python < 3.11
     import tomli as tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/ak/ -> the repository
-BASE = tomllib.load(open(os.path.join(ROOT, 'akios.toml'), 'rb'))
 
 
 def merged(base, over):
@@ -43,17 +51,24 @@ def merged(base, over):
     return out
 
 
+# akios.toml, and over it local.toml when there is one: a developer's own settings (not in git)
+BASE = tomllib.load(open(os.path.join(ROOT, 'akios.toml'), 'rb'))
+if os.path.isfile(os.path.join(ROOT, 'local.toml')):
+    BASE = merged(BASE, tomllib.load(open(os.path.join(ROOT, 'local.toml'), 'rb')))
+
+
 def devices():
     d = os.path.join(ROOT, 'devices')
     return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, 'device.toml')))
 
 
-# what ak builds for a phone. ios: the whole AkIOS stack. woa64: Windows on ARM64 (only the firmware so far); a device
-# describes it in [target.woa64] tables, merged over its own when that target is chosen. (woa64, not woa: "woa" is
-# also used for 32-bit ARM Windows.)
+# what ak builds for a phone. ios: the whole AkIOS stack. woa64: Windows 10 Mobile on ARM64 (tools/ak/woa64.py); a
+# device describes it in [target.woa64] tables, merged over its own when that target is chosen. (woa64, not woa: "woa"
+# is also used for 32-bit ARM Windows.)
 TARGETS = ('ios', 'woa64')
-# the commands only the ios target has
+# the commands only the ios target has, and those only woa64 has
 IOS_ONLY = ('toolchain', 'kernel', 'loader', 'userland', 'esp', 'log')
+WOA64_ONLY = woa64.COMMANDS
 
 
 def device_targets(conf):
@@ -283,7 +298,7 @@ def cmd_fwboot(a):
     time.sleep(5)
     for f in ('pmsg-ramoops-0', 'console-ramoops-0'):
         with open(os.path.join(d, f + '.txt'), 'w') as o:
-            subprocess.run(['adb', 'shell', 'su', '-c', 'cat /sys/fs/pstore/' + f], stdout=o, stderr=subprocess.STDOUT)
+            subprocess.run([tool('adb'), 'shell', 'su', '-c', 'cat /sys/fs/pstore/' + f], stdout=o, stderr=subprocess.STDOUT)
     say('back after %d s; logs in %s' % (time.time() - t0, d))
 
 
@@ -407,8 +422,14 @@ def cmdline(flash, extra, quiet, speaker=False):
     return line
 
 
+def tool(name):
+    """adb or fastboot: [tools] NAME when set (local.toml; e.g. Windows' platform-tools/fastboot.exe through WSL's
+    interop, where WSL has no USB), else the one in PATH"""
+    return os.path.expanduser(CONF.get('tools', {}).get(name, name))
+
+
 def fastboot(*args, timeout=60):
-    return subprocess.run(['fastboot'] + list(args), capture_output=True, text=True, timeout=timeout)
+    return subprocess.run([tool('fastboot')] + list(args), capture_output=True, text=True, timeout=timeout)
 
 
 def in_fastboot():
@@ -420,12 +441,14 @@ def in_fastboot():
 
 
 def in_ios():
+    if not shutil.which('idevice_id'):            # no libimobiledevice: no iOS phone to see
+        return False
     r = subprocess.run(['idevice_id', '-l'], capture_output=True, text=True)
     return r.returncode == 0 and r.stdout.strip() != ''
 
 
 def in_android():
-    r = subprocess.run(['adb', 'devices'], capture_output=True, text=True)
+    r = subprocess.run([tool('adb'), 'devices'], capture_output=True, text=True)
     return any(l.endswith('\tdevice') for l in r.stdout.splitlines())
 
 
@@ -433,7 +456,7 @@ def to_bootloader():
     if in_fastboot():
         return
     if in_android():
-        subprocess.run(['adb', 'reboot', 'bootloader'])
+        subprocess.run([tool('adb'), 'reboot', 'bootloader'])
     elif in_ios():
         subprocess.run(['python3', os.path.join(ROOT, 'tools', 'phone', 'usbmux-reboot.py'), 'bootloader'])
     for _ in range(40):
@@ -482,7 +505,20 @@ def main():
     s.add_parser('loader').set_defaults(f=cmd_loader)
     u = s.add_parser('userland'); u.add_argument('--oslog', help='launchd labels (comma-separated) whose logs go to the console')
     u.set_defaults(f=cmd_userland)
-    s.add_parser('firmware').set_defaults(f=cmd_firmware)
+    fw = s.add_parser('firmware')
+    fw.add_argument('--no-wdat', action='store_true', help='woa64: build without the WDAT table (bring-up experiment)')
+    fw.set_defaults(f=cmd_firmware)
+    # woa64 (tools/ak/woa64.py)
+    run_woa64 = lambda a: woa64.run(sys.modules[__name__], a)
+    dr = s.add_parser('drivers'); dr.add_argument('names', nargs='*', help='only these drivers (default: all)')
+    dr.set_defaults(f=run_woa64)
+    ff = s.add_parser('ffu'); ff.add_argument('--keep', action='store_true', help='leave the Sandbox running at the end')
+    ff.add_argument('--timeout', type=int, default=3600); ff.set_defaults(f=run_woa64)
+    im = s.add_parser('images'); im.add_argument('--ffu', help='the FFU (default: out/<device>-woa64/<device>.ffu)')
+    im.set_defaults(f=run_woa64)
+    fl = s.add_parser('flash'); fl.add_argument('--data', action='store_true', help='also write Data (erases user data)')
+    fl.set_defaults(f=run_woa64)
+    s.add_parser('doctor').set_defaults(f=run_woa64)
     e = s.add_parser('esp'); e.add_argument('--quiet', action='store_true'); e.add_argument('--speaker', action='store_true')
     e.add_argument('--flash', action='store_true', help='the unplugged image: no kill switches, no test arguments')
     e.add_argument('--initrd', help='the RAM disk (default: out/akios.apfs)')
@@ -498,8 +534,15 @@ def main():
         DEVICE, TARGET = a.device or DEVICE, a.target or TARGET
         CONF = load_device(DEVICE, TARGET)
     if TARGET != 'ios' and a.cmd in IOS_ONLY:
-        sys.exit('ak: %s is an ios command; target %s builds only: firmware, fwboot, status, devices' % (a.cmd, TARGET))
-    a.f(a)
+        sys.exit('ak: %s is an ios command; target %s has: firmware, fwboot, status, devices, %s'
+                 % (a.cmd, TARGET, ', '.join(WOA64_ONLY)))
+    if TARGET != 'woa64' and (a.cmd in WOA64_ONLY or getattr(a, 'no_wdat', False)):
+        sys.exit('ak: %s is a woa64 command: ak --target woa64 %s' % (a.cmd, a.cmd))
+    if getattr(a, 'no_wdat', False):
+        with woa64.without_wdat(sys.modules[__name__]):
+            a.f(a)
+    else:
+        a.f(a)
 
 
 if __name__ == '__main__':
