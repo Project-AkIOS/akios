@@ -293,13 +293,20 @@ def ffu(a):
             sys.exit('ak: no MicrosoftPhoneFM.xml in the kit\'s Microsoft.PhoneFM.cab')
         ak.sh(['python3', repo('tools', 'fm-noguest.py'), found[0], os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml')],
               log=log)
+        # what the ARM64 system needs out of the guest packages, as one generated package (tools/guestdata.py)
+        ak.sh(['python3', repo('tools', 'guestdata.py'), kit, os.path.join(oem, 'OEMInput.xml'), os.path.join(F, 'src'),
+               os.path.join(F, 'src', '%s.Woa64GuestData.pkg.xml' % ak.DEVICE), found[0],
+               os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml')], log=log)
+        os.makedirs(os.path.join(F, 'kitfm'), exist_ok=True)
+        kitfm = shutil.copy(found[0], os.path.join(F, 'kitfm', 'MicrosoftPhoneFM.xml'))
     shutil.copy(repo('tools', 'phonefm', 'Microsoft.PhoneFM.pkg.xml'), os.path.join(F, 'phonefm'))
     open(os.path.join(F, 'OEMInput.xml'), 'w').write(fill(open(os.path.join(oem, 'OEMInput.xml')).read(),
                                                          NOGUEST_FM=win(noguest), BSP_FM=Fw + '\\mergedfm\\' + img['fm']))
     # the kit's security policy: its provisioning metadata as one generated package (tools/secpolicy.py says why)
     sp = os.path.join(F, 'secpol')
     ak.sh(['python3', repo('tools', 'secpolicy.py'), 'dsm', kit, os.path.join(F, 'OEMInput.xml'), sp,
-           os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml'), noguest], log=log)
+           os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml'), noguest,
+           '--guest', kitfm, os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml')], log=log)
     # the conversion depends on the policy files alone: kept from one build to the next
     digest = hashlib.sha256()
     for r, ds, fs in os.walk(os.path.join(sp, 'src')):

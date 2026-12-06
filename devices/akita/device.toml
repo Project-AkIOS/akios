@@ -103,7 +103,7 @@ build = ["Woa64Display", "Woa64Wdt", "Woa64DiskId", "Woa64Ufs"]
 
 [target.woa64.image]
 oem        = "akita/oem"               # woa64/<oem>: package definitions, feature manifest, OEMInput.xml, BCD
-packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64SecPolicy"]
+packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64SecPolicy", "akita.Woa64GuestData"]
 fm         = "akitaFM.xml"             # the feature manifest FeatureMerger merges
 fmid       = "AKITA"
 resolution = "1080x1920"               # the kit's nearest resolution (the panel is 1080 x 2400)
