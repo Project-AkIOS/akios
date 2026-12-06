@@ -99,12 +99,14 @@ kernel   = "akitawoa64-kernel"         # what build_uefi.py leaves in Build/<pac
 
 [target.woa64.drivers]
 dir   = "akita"                        # woa64/<dir>: this phone's drivers (one directory and .vcxproj each)
-build = ["Woa64Display", "Woa64Wdt", "Woa64Ufs"]
+build = ["Woa64Display", "Woa64Wdt", "Woa64DiskId", "Woa64Ufs"]
 
 [target.woa64.image]
 oem        = "akita/oem"               # woa64/<oem>: package definitions, feature manifest, OEMInput.xml, BCD
-packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64Display"]
+packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64SecPolicy"]
 fm         = "akitaFM.xml"             # the feature manifest FeatureMerger merges
 fmid       = "AKITA"
 resolution = "1080x1920"               # the kit's nearest resolution (the panel is 1080 x 2400)
-flash      = ["EFIESP", "MainOS"]      # what `ak flash` writes (Data only with --data)
+flash      = ["EFIESP", "MainOS"]      # what `ak flash` writes (Data and DPP only with --data)
+dpp_sectors = 251                     # the phone's DPP partition (4 KiB sectors); the FFU's is larger
+efiesp     = "381840ae-7e45-4d49-83bf-cf0d5a3b8e54"   # the phone's EFIESP partition GUID (C:\\EFIESP mounts it)

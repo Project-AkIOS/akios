@@ -11,7 +11,7 @@
 The Windows tools run through WSL's interop; their inputs and outputs are under [woa64] work, a Windows directory on
 the same drive as the kit (msroot is a hard-link copy of the kit's MSPackages). docs/woa64.md has the versions.
 """
-import contextlib, os, secrets, shutil, subprocess, sys, tempfile, time
+import concurrent.futures, contextlib, hashlib, os, secrets, shutil, subprocess, sys, tempfile, time, uuid
 
 ak = None          # the ak module (tools/ak/__main__.py), set by run()
 
@@ -132,7 +132,7 @@ def drivers(a):
 
 # ---- the FFU (Windows Sandbox) ----------------------------------------------------------------------------------------
 def sandbox_running():
-    r = subprocess.run(['tasklist.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True)
+    r = subprocess.run(['tasklist.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True, errors='replace')
     return 'windowssandbox' in r.stdout.lower()
 
 
@@ -199,6 +199,33 @@ def sandbox_script(F, M, packages, fm, keep):
     if not keep:
         L.append('shutdown /s /t 5')
     return '\r\n'.join(L) + '\r\n'
+
+
+def convert_secpolicy(sp, log):
+    """ConvertDSM (the 15063 imaging tools' SPKG converter) on every package source directory that tools/secpolicy.py
+    wrote under sp/src; the converted manifests land in sp/conv/<package>. Run here, not in the Sandbox: it needs no
+    registry hive, and eight at a time take about six minutes (one big policy file takes most of that)."""
+    exe = os.path.join(wsl(conf()['kits15063']), 'Tools', 'bin', 'i386', 'ConvertDSM.exe')
+    conv, logs = os.path.join(sp, 'conv'), os.path.join(sp, 'logs')
+    os.makedirs(conv)
+    os.makedirs(logs)
+
+    def one(name):
+        d = os.path.join(sp, 'src', name)
+        with open(os.path.join(logs, name + '.log'), 'wb') as f:
+            r = subprocess.run([exe, win(os.path.join(d, 'man.dsm.xml')), win(d), win(conv)],
+                               stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, cwd=sp)
+        return name, r.returncode
+
+    names = sorted(os.listdir(os.path.join(sp, 'src')))
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        failed = [n for n, rc in pool.map(one, names) if rc != 0]
+    if failed:
+        sys.exit('ak: ConvertDSM failed for %s (logs in %s)' % (', '.join(failed), logs))
+    if len(os.listdir(conv)) != len(names):
+        sys.exit('ak: ConvertDSM made %d packages from %d policy files (logs in %s)'
+                 % (len(os.listdir(conv)), len(names), logs))
+    open(log, 'a').write('security policy: %d policy files converted in %s\n' % (len(names), conv))
 
 
 def sandbox_config(F):
@@ -269,6 +296,28 @@ def ffu(a):
     shutil.copy(repo('tools', 'phonefm', 'Microsoft.PhoneFM.pkg.xml'), os.path.join(F, 'phonefm'))
     open(os.path.join(F, 'OEMInput.xml'), 'w').write(fill(open(os.path.join(oem, 'OEMInput.xml')).read(),
                                                          NOGUEST_FM=win(noguest), BSP_FM=Fw + '\\mergedfm\\' + img['fm']))
+    # the kit's security policy: its provisioning metadata as one generated package (tools/secpolicy.py says why)
+    sp = os.path.join(F, 'secpol')
+    ak.sh(['python3', repo('tools', 'secpolicy.py'), 'dsm', kit, os.path.join(F, 'OEMInput.xml'), sp,
+           os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml'), noguest], log=log)
+    # the conversion depends on the policy files alone: kept from one build to the next
+    digest = hashlib.sha256()
+    for r, ds, fs in os.walk(os.path.join(sp, 'src')):
+        ds.sort()
+        for f in sorted(fs):
+            digest.update(os.path.relpath(os.path.join(r, f), sp).encode())
+            digest.update(open(os.path.join(r, f), 'rb').read())
+    cache = os.path.join(work('secpol-cache'), digest.hexdigest()[:16])
+    if os.path.isdir(cache):
+        shutil.copytree(cache, os.path.join(sp, 'conv'))
+        open(log, 'a').write('security policy: converted manifests from %s\n' % cache)
+    else:
+        ak.say('converting the kit\'s security policy (about 6 minutes)')
+        convert_secpolicy(sp, log)
+        shutil.rmtree(work('secpol-cache'), ignore_errors=True)
+        shutil.copytree(os.path.join(sp, 'conv'), cache)
+    ak.sh(['python3', repo('tools', 'secpolicy.py'), 'pkg', sp,
+           os.path.join(F, 'src', '%s.Woa64SecPolicy.pkg.xml' % ak.DEVICE)], log=log)
     M = msroot()
     packages = img['packages']
     open(os.path.join(F, 'sandbox.cmd'), 'w', newline='').write(sandbox_script(Fw, win(M), packages, img['fm'], a.keep))
@@ -333,9 +382,106 @@ def images(a):
           env=dict(os.environ, MTOOLS_SKIP_CHECK='1'))
     # MainOS: ImageApp leaves the NTFS volume marked dirty
     ak.sh(['ntfsfix', '-d', os.path.join(out, 'MainOS.img')], log=log)
-    for p in ('EFIESP', 'MainOS', 'Data'):
+    # MainOS mounts EFIESP at C:\\EFIESP by partition GUID, and ImageApp gives EFIESP (a protected partition, no Id
+    # allowed in DeviceLayout.xml) a new one in every build: put the phone's in the mount point
+    n = replace_guid(os.path.join(out, 'MainOS.img'), guids['EFIESP'], uuid.UUID(ak.CONF['image']['efiesp']))
+    open(log, 'a').write('MainOS: EFIESP GUID %s -> %s in %d places\n' % (guids['EFIESP'], ak.CONF['image']['efiesp'], n))
+    if n == 0:
+        sys.exit("ak: MainOS.img does not name the FFU's EFIESP partition (%s): no C:\\EFIESP mount point?"
+                 % guids['EFIESP'])
+    # Data: AccountProvSvc copies the security of three MainOS directory trees to their Data counterparts, directory
+    # by directory, and fails (and restarts Windows) on one that Data does not have
+    ak.sh(['ntfsfix', '-d', os.path.join(out, 'Data.img')], log=log)
+    n = mirror_dirs(os.path.join(out, 'MainOS.img'), os.path.join(out, 'Data.img'), log)
+    ak.say('Data    %d directories added' % n)
+    # DPP: ImageApp leaves it empty and no smaller than 8 MiB; Windows wants a (FAT) volume there, of the size of
+    # the phone's partition
+    dpp = os.path.join(out, 'DPP.img')
+    with open(dpp, 'wb') as f:
+        f.truncate(ak.CONF['image']['dpp_sectors'] * 4096)
+    ak.sh(['mkfs.fat', '-S', '4096', '-n', 'DPP', dpp], log=log)
+    for p in ('EFIESP', 'DPP', 'MainOS', 'Data'):
         ak.sh(['img2simg', os.path.join(out, p + '.img'), os.path.join(out, p + '.simg'), '4096'], log=log)
         ak.say('%-7s %s.simg (%d MiB)' % (p, os.path.join(out, p), os.path.getsize(os.path.join(out, p + '.simg')) >> 20))
+
+
+DATA_TREES = (('Users/Default', 'Users/Default'), ('Windows/System32/Config/SystemProfile', 'Users/System'),
+              ('ProgramData', 'ProgramData'))
+
+
+def ci_path(root, rel):
+    """REL under ROOT, names compared without case; None if it is not there"""
+    cur = root
+    for part in [x for x in rel.split('/') if x and x != '.']:
+        hit = [n for n in os.listdir(cur) if n.lower() == part.lower()] if os.path.isdir(cur) else []
+        if not hit:
+            return None
+        cur = os.path.join(cur, hit[0])
+    return cur
+
+
+def mirror_dirs(mainos, data, log):
+    """create in the Data image every directory that MainOS has under DATA_TREES' sources and Data lacks under their
+    destinations (empty directories only: no file is copied); returns how many"""
+    import tempfile
+    m, d = tempfile.mkdtemp(), tempfile.mkdtemp()
+    made = 0
+    ak.sh(['sudo', '-n', 'ntfs-3g', '-o', 'loop,ro', os.path.realpath(mainos), m], log=log)
+    try:
+        ak.sh(['sudo', '-n', 'ntfs-3g', '-o', 'loop,rw,windows_names', os.path.realpath(data), d], log=log)
+        try:
+            with open(log, 'a') as f:
+                for src, dst in DATA_TREES:
+                    sroot, droot = ci_path(m, src), ci_path(d, dst)
+                    if not sroot or not droot:
+                        sys.exit('ak: no %s in MainOS or no %s in Data' % (src, dst))
+                    for r, dirs, files in os.walk(sroot):
+                        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(r, x))]
+                        rel = os.path.relpath(r, sroot).replace(os.sep, '/')
+                        if rel != '.' and ci_path(droot, rel) is None:
+                            os.mkdir(os.path.join(ci_path(droot, os.path.dirname(rel)), os.path.basename(rel)))
+                            f.write('Data: made %s/%s\n' % (dst, rel))
+                            made += 1
+        finally:
+            ak.sh(['sync'], log=log)
+            ak.sh(['sudo', '-n', 'umount', d], log=log)
+    finally:
+        ak.sh(['sudo', '-n', 'umount', m], log=log)
+        os.rmdir(m)
+        os.rmdir(d)
+    return made
+
+
+def replace_guid(path, old, new):
+    """replace the partition GUID OLD by NEW wherever PATH has it as text (UTF-16 or ASCII, either case: mount points'
+    Volume{...} targets, MountedDevices value names) or as mountmgr's binary id (MountedDevices data, DMIO:ID:<GUID>);
+    returns how many places"""
+    count = 0
+    pairs = [(b'DMIO:ID:' + old.bytes_le, b'DMIO:ID:' + new.bytes_le)]
+    for f in (str.lower, str.upper):
+        o, n = f(str(old)), f(str(new))
+        pairs += [(o.encode('utf-16-le'), n.encode('utf-16-le')), (o.encode(), n.encode())]
+    keep = max(len(x) for x, y in pairs) - 1
+    with open(path, 'r+b') as f:
+        pos, prev = 0, b''
+        while True:
+            block = f.read(64 << 20)
+            if not block:
+                break
+            buf = prev + block
+            base = pos - len(prev)
+            for a, b in pairs:
+                i = buf.find(a)
+                while i >= 0:
+                    f.seek(base + i)
+                    f.write(b)
+                    count += 1
+                    buf = buf[:i] + b + buf[i + len(a):]
+                    i = buf.find(a, i + len(a))
+            pos += len(block)
+            f.seek(pos)
+            prev = buf[-keep:]
+    return count
 
 
 def pinned_guids():
@@ -361,7 +507,7 @@ def partition_guids(log):
 
 def flash(a):
     out = ak.path('out')
-    parts = list(ak.CONF['image']['flash']) + (['Data'] if a.data else [])
+    parts = list(ak.CONF['image']['flash']) + (['Data', 'DPP'] if a.data else [])
     for p in parts:
         if not os.path.exists(os.path.join(out, p + '.simg')):
             sys.exit('ak: no %s.simg: run `ak --target woa64 images` first' % p)
