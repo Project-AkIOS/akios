@@ -72,6 +72,18 @@ def fresh(d):
 
 
 # ---- firmware ---------------------------------------------------------------------------------------------------------
+def acpi_current(module):
+    """stop when an ACPI source is newer than its table: the .aml files are committed and only AcpiTables/build.sh
+    makes them, so an edited DSDT.asl would otherwise go unnoticed into the firmware (boot r9: the old UFS ID)"""
+    f = module.CONF['firmware']
+    d = os.path.join(module.ROOT, 'firmware', 'Platforms', module.CONF['device']['vendor'], f['package'], 'AcpiTables')
+    srcs = [('DSDT.asl', 'DSDT.aml')] + [('mkacpi.py', t) for t in ('FACP.aml', 'APIC.aml', 'GTDT.aml', 'PPTT.aml', 'WDAT.aml')]
+    stale = [aml for src, aml in srcs if os.path.exists(os.path.join(d, src)) and os.path.exists(os.path.join(d, aml))
+             and os.path.getmtime(os.path.join(d, src)) > os.path.getmtime(os.path.join(d, aml))]
+    if stale:
+        sys.exit('ak: %s older than its source: run %s first' % (', '.join(stale), os.path.join(d, 'build.sh')))
+
+
 @contextlib.contextmanager
 def without_wdat(module):
     """the firmware's ACPI tables without WDAT, for one build (`ak --target woa64 firmware --no-wdat`, a bring-up

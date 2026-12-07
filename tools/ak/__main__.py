@@ -538,6 +538,8 @@ def main():
                  % (a.cmd, TARGET, ', '.join(WOA64_ONLY)))
     if TARGET != 'woa64' and (a.cmd in WOA64_ONLY or getattr(a, 'no_wdat', False)):
         sys.exit('ak: %s is a woa64 command: ak --target woa64 %s' % (a.cmd, a.cmd))
+    if TARGET == 'woa64' and a.cmd == 'firmware':
+        woa64.acpi_current(sys.modules[__name__])
     if getattr(a, 'no_wdat', False):
         with woa64.without_wdat(sys.modules[__name__]):
             a.f(a)
