@@ -127,7 +127,9 @@ def drivers(a):
         ak.say('building', n, '(log:', log + ')')
         ak.sh([wsl(conf()['msbuild']), win(os.path.join(src, n, n + '.vcxproj')), '-nologo', '-v:minimal',
                '-p:Configuration=Release', '-p:Platform=ARM64', '-p:SolutionDir=' + win(src) + '\\'], log=log, cwd=src)
-        kitsign(os.path.join(built, n + '.sys'), os.path.join(out, n + '.sys'), log)
+        # a project builds a kernel driver (.sys) or, like the RIL driver, a user-mode DLL
+        ext = '.sys' if os.path.exists(os.path.join(built, n + '.sys')) else '.dll'
+        kitsign(os.path.join(built, n + ext), os.path.join(out, n + ext), log)
         if os.path.exists(os.path.join(built, n + '.inf')):
             shutil.copy(os.path.join(built, n + '.inf'), out)
     ak.say('drivers (kit-signed):', out)
@@ -265,7 +267,7 @@ def ffu(a):
     if sandbox_running():
         sys.exit('ak: Windows Sandbox is already running (only one may run): close it first')
     drv = os.path.join(ak.path('out'), 'drivers')
-    missing = [n for n in dev['build'] if not os.path.exists(os.path.join(drv, n + '.sys'))]
+    missing = [n for n in dev['build'] if not any(os.path.exists(os.path.join(drv, n + e)) for e in ('.sys', '.dll'))]
     if missing:
         sys.exit('ak: no %s in %s: run `ak --target woa64 drivers` first' % (', '.join(missing), drv))
     F = fresh(work('ffu'))
@@ -278,7 +280,7 @@ def ffu(a):
             shutil.copy(os.path.join(oem, f), os.path.join(F, 'src'))
     for n in dev['build']:
         os.makedirs(os.path.join(F, 'src', n))
-        for ext in ('.sys', '.inf'):
+        for ext in ('.sys', '.dll', '.inf'):
             if os.path.exists(os.path.join(drv, n + ext)):
                 shutil.copy(os.path.join(drv, n + ext), os.path.join(F, 'src', n))
     open(os.path.join(F, img['fm']), 'w').write(fill(open(os.path.join(oem, img['fm'])).read(), PKGS=Fw + '\\pkgs'))

@@ -99,11 +99,11 @@ kernel   = "akitawoa64-kernel"         # what build_uefi.py leaves in Build/<pac
 
 [target.woa64.drivers]
 dir   = "akita"                        # woa64/<dir>: this phone's drivers (one directory and .vcxproj each)
-build = ["Woa64Display", "Woa64Wdt", "Woa64DiskId", "Woa64Ufs"]
+build = ["Woa64Display", "Woa64Wdt", "Woa64DiskId", "Woa64Ufs", "Woa64Ril"]
 
 [target.woa64.image]
 oem        = "akita/oem"               # woa64/<oem>: package definitions, feature manifest, OEMInput.xml, BCD
-packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64SecPolicy", "akita.Woa64GuestData"]
+packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64Ril", "akita.Woa64SecPolicy", "akita.Woa64GuestData"]
 fm         = "akitaFM.xml"             # the feature manifest FeatureMerger merges
 fmid       = "AKITA"
 resolution = "1440x2560"               # the only resolution the 15254 kit has (the panel is 1080 x 2400)
