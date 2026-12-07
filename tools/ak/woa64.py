@@ -17,7 +17,8 @@ ak = None          # the ak module (tools/ak/__main__.py), set by run()
 
 COMMANDS = ('drivers', 'ffu', 'images', 'flash', 'doctor')
 OEM_VERSION = '10.0.15254.0'        # our packages
-PHONEFM_VERSION = '10.0.15254.1000'  # the kit's Microsoft.PhoneFM, repacked without the guest packages
+PHONEFM_VERSION = '10.0.15254.1000'  # the kit's Microsoft.PhoneFM, repacked (without KIT_DROP, and the guest
+                                    # packages unless [image] guest)
 # kit packages left out of the image: SELFHOST's boot log packages do not install (the bootstat.dat they carry does
 # not have the hash its manifest states: ERROR_SXS_FILE_HASH_MISMATCH); it only turns boot logging on in the BCD
 KIT_DROP = ['microsoft.bcd.bootlog.winload.cab', 'microsoft.bcd.bootlog.bootmgr.cab']
@@ -137,6 +138,18 @@ def drivers(a):
             sys.exit('ak: no driver %s (%s: %s)' % (n, dev['dir'], ', '.join(dev['build'])))
         log = os.path.join(d, n + '.log')
         ak.say('building', n, '(log:', log + ')')
+        if os.path.exists(repo(dev['dir'], n, 'build.sh')):
+            # a project built with LLVM in WSL (Woa64Arm32: ARM64 and ARM32 binaries): every file it leaves is signed
+            # into out/drivers/<name>/, which the package names as <name>\...
+            built_n, dst = os.path.join(d, n), os.path.join(out, n)
+            ak.sh(['bash', repo(dev['dir'], n, 'build.sh'), built_n], log=log)
+            shutil.rmtree(dst, ignore_errors=True)
+            for root, _, files in os.walk(built_n):
+                for f in files:
+                    rel = os.path.relpath(os.path.join(root, f), built_n)
+                    os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
+                    kitsign(os.path.join(root, f), os.path.join(dst, rel), log)
+            continue
         ak.sh([wsl(conf()['msbuild']), win(os.path.join(src, n, n + '.vcxproj')), '-nologo', '-v:minimal',
                '-p:Configuration=Release', '-p:Platform=ARM64', '-p:SolutionDir=' + win(src) + '\\'], log=log, cwd=src)
         # a project builds a kernel driver (.sys) or, like the RIL driver, a user-mode DLL
@@ -288,7 +301,7 @@ def ffu(a):
     if sandbox_running():
         sys.exit('ak: Windows Sandbox is already running (only one may run): close it first')
     drv = os.path.join(ak.path('out'), 'drivers')
-    missing = [n for n in dev['build'] if not any(os.path.exists(os.path.join(drv, n + e)) for e in ('.sys', '.dll'))]
+    missing = [n for n in dev['build'] if not any(os.path.exists(os.path.join(drv, n + e)) for e in ('.sys', '.dll', ''))]
     if missing:
         sys.exit('ak: no %s in %s: run `ak --target woa64 drivers` first' % (', '.join(missing), drv))
     F = fresh(work('ffu'))
@@ -300,6 +313,9 @@ def ffu(a):
         if f.endswith('.xml') and f not in (img['fm'], 'OEMInput.xml'):
             shutil.copy(os.path.join(oem, f), os.path.join(F, 'src'))
     for n in dev['build']:
+        if os.path.isdir(os.path.join(drv, n)):
+            shutil.copytree(os.path.join(drv, n), os.path.join(F, 'src', n))
+            continue
         os.makedirs(os.path.join(F, 'src', n))
         for ext in ('.sys', '.dll', '.inf'):
             if os.path.exists(os.path.join(drv, n + ext)):
@@ -308,21 +324,25 @@ def ffu(a):
     # the kit's feature manifests without the ARM32 guest packages: MSOptionalFeatures as an extra FM, MicrosoftPhoneFM
     # repacked into Microsoft.PhoneFM.cab (ImageApp reads that one from the package root)
     kit, log = wsl(conf()['kit']), os.path.join(d, 'prepare.log')
+    guest = bool(img.get('guest'))
+    keepguest = ['--keep-guest'] if guest else []
     noguest = os.path.join(F, 'fm', 'MSNonProductionPartnerShareFM.xml')
     ak.sh(['python3', repo('tools', 'fm-noguest.py'), os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml'),
-           noguest, '--drop'] + KIT_DROP, log=log)
+           noguest] + keepguest + ['--drop'] + KIT_DROP, log=log)
     with tempfile.TemporaryDirectory() as t:
         ak.sh(['cabextract', '-q', '-d', t, '-F', '*MicrosoftPhoneFM.xml',
                os.path.join(kit, 'MSPackages', 'Merged', 'arm64', 'fre', 'Microsoft.PhoneFM.cab')], log=log)
         found = [os.path.join(r, f) for r, _, fs in os.walk(t) for f in fs if f.lower() == 'microsoftphonefm.xml']
         if not found:
             sys.exit('ak: no MicrosoftPhoneFM.xml in the kit\'s Microsoft.PhoneFM.cab')
-        ak.sh(['python3', repo('tools', 'fm-noguest.py'), found[0], os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml'),
-               '--drop'] + KIT_DROP, log=log)
-        # what the ARM64 system needs out of the guest packages, as one generated package (tools/guestdata.py)
-        ak.sh(['python3', repo('tools', 'guestdata.py'), kit, os.path.join(oem, 'OEMInput.xml'), os.path.join(F, 'src'),
-               os.path.join(F, 'src', '%s.Woa64GuestData.pkg.xml' % ak.DEVICE), found[0],
-               os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml')], log=log)
+        ak.sh(['python3', repo('tools', 'fm-noguest.py'), found[0], os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml')]
+               + keepguest + ['--drop'] + KIT_DROP, log=log)
+        # what the ARM64 system needs out of the guest packages, as one generated package (tools/guestdata.py):
+        # only when the image is built without them
+        if not guest:
+            ak.sh(['python3', repo('tools', 'guestdata.py'), kit, os.path.join(oem, 'OEMInput.xml'),
+                   os.path.join(F, 'src'), os.path.join(F, 'src', '%s.Woa64GuestData.pkg.xml' % ak.DEVICE), found[0],
+                   os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml')], log=log)
         os.makedirs(os.path.join(F, 'kitfm'), exist_ok=True)
         kitfm = shutil.copy(found[0], os.path.join(F, 'kitfm', 'MicrosoftPhoneFM.xml'))
     shutil.copy(repo('tools', 'phonefm', 'Microsoft.PhoneFM.pkg.xml'), os.path.join(F, 'phonefm'))
@@ -336,6 +356,11 @@ def ffu(a):
     # the 14901 kit's packages carry their policy as plain files; the 15254 kit's have it compiled in their manifests
     # (no policy files): nothing to convert then, and no Woa64SecPolicy package
     packages = img['packages']
+    if guest:
+        packages = [n for n in packages if not n.endswith('.Woa64GuestData')]
+        fmp = os.path.join(F, img['fm'])
+        kept = ''.join(l for l in open(fmp).read().splitlines(True) if 'Woa64GuestData.spkg' not in l)
+        open(fmp, 'w').write(kept)
     if any(fs for _, _, fs in os.walk(os.path.join(sp, 'src'))):
         # the conversion depends on the policy files alone: kept from one build to the next
         digest = hashlib.sha256()
