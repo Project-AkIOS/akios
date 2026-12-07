@@ -18,7 +18,7 @@
 ak --device NAME CMD works for another device (or AKIOS_DEVICE=NAME); what it makes goes to out/<device>/.
 ak --target TARGET CMD picks what is built for the phone (or AKIOS_TARGET=TARGET; default: akios.toml's target, ios):
   ios     iOS (XNU, the RAM disk, the ESP with UniXNU/DarwinBoot, the akitaPkg firmware): every command
-  woa64   Windows 10 Mobile (14901, ARM64): the device's [target.woa64] tables over its own (its firmware package,
+  woa64   Windows 10 Mobile (15254, ARM64): the device's [target.woa64] tables over its own (its firmware package,
           drivers, image); firmware, fwboot, status, devices and these (docs/woa64.md):
             ak firmware --no-wdat     the firmware without the WDAT table (a bring-up experiment)
             ak drivers [NAME..]       build woa64/<device>'s drivers with VS 2017 and sign them with the kit's OEM test

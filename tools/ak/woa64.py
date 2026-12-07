@@ -1,4 +1,4 @@
-"""ak's woa64 commands: Windows 10 Mobile (build 14901, ARM64) for the phone, on the akitawoa64 firmware.
+"""ak's woa64 commands: Windows 10 Mobile (build 15254, ARM64) for the phone, on the akitawoa64 firmware.
 
   drivers   build the device's drivers (woa64/<dir>/) with Visual Studio 2017's MSBuild and sign them with the
             adaptation kit's OEM test certificate: out/<device>-woa64/drivers/
@@ -16,8 +16,11 @@ import concurrent.futures, contextlib, hashlib, os, secrets, shutil, subprocess,
 ak = None          # the ak module (tools/ak/__main__.py), set by run()
 
 COMMANDS = ('drivers', 'ffu', 'images', 'flash', 'doctor')
-OEM_VERSION = '10.0.14901.0'        # our packages
-PHONEFM_VERSION = '10.0.14901.1000'  # the kit's Microsoft.PhoneFM, repacked without the guest packages
+OEM_VERSION = '10.0.15254.0'        # our packages
+PHONEFM_VERSION = '10.0.15254.1000'  # the kit's Microsoft.PhoneFM, repacked without the guest packages
+# kit packages left out of the image: SELFHOST's boot log packages do not install (the bootstat.dat they carry does
+# not have the hash its manifest states: ERROR_SXS_FILE_HASH_MISMATCH); it only turns boot logging on in the BCD
+KIT_DROP = ['microsoft.bcd.bootlog.winload.cab', 'microsoft.bcd.bootlog.bootmgr.cab']
 
 
 def run(module, a):
@@ -284,15 +287,15 @@ def ffu(a):
     kit, log = wsl(conf()['kit']), os.path.join(d, 'prepare.log')
     noguest = os.path.join(F, 'fm', 'MSNonProductionPartnerShareFM.xml')
     ak.sh(['python3', repo('tools', 'fm-noguest.py'), os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml'),
-           noguest], log=log)
+           noguest, '--drop'] + KIT_DROP, log=log)
     with tempfile.TemporaryDirectory() as t:
         ak.sh(['cabextract', '-q', '-d', t, '-F', '*MicrosoftPhoneFM.xml',
                os.path.join(kit, 'MSPackages', 'Merged', 'arm64', 'fre', 'Microsoft.PhoneFM.cab')], log=log)
         found = [os.path.join(r, f) for r, _, fs in os.walk(t) for f in fs if f.lower() == 'microsoftphonefm.xml']
         if not found:
             sys.exit('ak: no MicrosoftPhoneFM.xml in the kit\'s Microsoft.PhoneFM.cab')
-        ak.sh(['python3', repo('tools', 'fm-noguest.py'), found[0], os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml')],
-              log=log)
+        ak.sh(['python3', repo('tools', 'fm-noguest.py'), found[0], os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml'),
+               '--drop'] + KIT_DROP, log=log)
         # what the ARM64 system needs out of the guest packages, as one generated package (tools/guestdata.py)
         ak.sh(['python3', repo('tools', 'guestdata.py'), kit, os.path.join(oem, 'OEMInput.xml'), os.path.join(F, 'src'),
                os.path.join(F, 'src', '%s.Woa64GuestData.pkg.xml' % ak.DEVICE), found[0],
@@ -307,26 +310,35 @@ def ffu(a):
     ak.sh(['python3', repo('tools', 'secpolicy.py'), 'dsm', kit, os.path.join(F, 'OEMInput.xml'), sp,
            os.path.join(F, 'phonefm', 'MicrosoftPhoneFM.xml'), noguest,
            '--guest', kitfm, os.path.join(kit, 'FMFiles', 'arm64', 'MSOptionalFeatures.xml')], log=log)
-    # the conversion depends on the policy files alone: kept from one build to the next
-    digest = hashlib.sha256()
-    for r, ds, fs in os.walk(os.path.join(sp, 'src')):
-        ds.sort()
-        for f in sorted(fs):
-            digest.update(os.path.relpath(os.path.join(r, f), sp).encode())
-            digest.update(open(os.path.join(r, f), 'rb').read())
-    cache = os.path.join(work('secpol-cache'), digest.hexdigest()[:16])
-    if os.path.isdir(cache):
-        shutil.copytree(cache, os.path.join(sp, 'conv'))
-        open(log, 'a').write('security policy: converted manifests from %s\n' % cache)
-    else:
-        ak.say('converting the kit\'s security policy (about 6 minutes)')
-        convert_secpolicy(sp, log)
-        shutil.rmtree(work('secpol-cache'), ignore_errors=True)
-        shutil.copytree(os.path.join(sp, 'conv'), cache)
-    ak.sh(['python3', repo('tools', 'secpolicy.py'), 'pkg', sp,
-           os.path.join(F, 'src', '%s.Woa64SecPolicy.pkg.xml' % ak.DEVICE)], log=log)
-    M = msroot()
+    # the 14901 kit's packages carry their policy as plain files; the 15254 kit's have it compiled in their manifests
+    # (no policy files): nothing to convert then, and no Woa64SecPolicy package
     packages = img['packages']
+    if any(fs for _, _, fs in os.walk(os.path.join(sp, 'src'))):
+        # the conversion depends on the policy files alone: kept from one build to the next
+        digest = hashlib.sha256()
+        for r, ds, fs in os.walk(os.path.join(sp, 'src')):
+            ds.sort()
+            for f in sorted(fs):
+                digest.update(os.path.relpath(os.path.join(r, f), sp).encode())
+                digest.update(open(os.path.join(r, f), 'rb').read())
+        cache = os.path.join(work('secpol-cache'), digest.hexdigest()[:16])
+        if os.path.isdir(cache):
+            shutil.copytree(cache, os.path.join(sp, 'conv'))
+            open(log, 'a').write('security policy: converted manifests from %s\n' % cache)
+        else:
+            ak.say('converting the kit\'s security policy (about 6 minutes)')
+            convert_secpolicy(sp, log)
+            shutil.rmtree(work('secpol-cache'), ignore_errors=True)
+            shutil.copytree(os.path.join(sp, 'conv'), cache)
+        ak.sh(['python3', repo('tools', 'secpolicy.py'), 'pkg', sp,
+               os.path.join(F, 'src', '%s.Woa64SecPolicy.pkg.xml' % ak.DEVICE)], log=log)
+    else:
+        ak.say('the kit has no plain policy files: no %s.Woa64SecPolicy package' % ak.DEVICE)
+        packages = [n for n in packages if not n.endswith('.Woa64SecPolicy')]
+        fmp = os.path.join(F, img['fm'])
+        kept = ''.join(l for l in open(fmp).read().splitlines(True) if 'Woa64SecPolicy.spkg' not in l)
+        open(fmp, 'w').write(kept)
+    M = msroot()
     open(os.path.join(F, 'sandbox.cmd'), 'w', newline='').write(sandbox_script(Fw, win(M), packages, img['fm'], a.keep))
     open(os.path.join(F, 'ffu.wsb'), 'w', newline='').write(sandbox_config(Fw))
     pfx, pw, status = os.path.join(F, 'sign.pfx'), os.path.join(F, 'sign.pw'), os.path.join(F, 'status.txt')
@@ -558,7 +570,7 @@ def doctor(a):
     ia = os.path.join(wsl(c['kits15063']), 'Tools', 'bin', 'i386', 'ImageApp.exe')
     check('15063 imaging tools (ImageApp %s)' % (file_version(ia) or ''), os.path.exists(ia), c['kits15063'])
     kit = wsl(c['kit'])
-    check('14901 adaptation kit', all(os.path.isdir(os.path.join(kit, s)) for s in ('MSPackages', 'FMFiles')), c['kit'])
+    check('15254 adaptation kit', all(os.path.isdir(os.path.join(kit, s)) for s in ('MSPackages', 'FMFiles')), c['kit'])
     check('work directory on the kit\'s drive', c['work'][:2].lower() == c['kit'][:2].lower(), c['work'])
     check('Windows Sandbox', os.path.exists('/mnt/c/Windows/System32/WindowsSandbox.exe'),
           'turn on the Windows Sandbox feature')
