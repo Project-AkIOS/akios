@@ -258,6 +258,12 @@ def sandbox_config(F):
         '  <LogonCommand><Command>cmd /c %s\\sandbox.cmd</Command></LogonCommand>' % F, '</Configuration>', ''])
 
 
+# Kit members whose content does not match their package's manifest (the 15254 kit was assembled from a phone that had
+# booted): (cab under MSPackages, member path suffix). msroot gets a repacked cab; the kit itself is never changed.
+KIT_RESTORE = [(os.path.join('Merged', 'arm64', 'fre', 'Microsoft.RELEASE_TEST.MSN.EFIESP.cab'),
+                'windows/system32/chargelog.txt')]
+
+
 def msroot():
     """[woa64] work/msroot: the kit's MSPackages as hard links (made once), ImageApp's package root"""
     M, kit = work('msroot'), os.path.join(wsl(conf()['kit']), 'MSPackages')
@@ -267,6 +273,9 @@ def msroot():
         shutil.rmtree(tmp, ignore_errors=True)
         if subprocess.run(['cp', '-al', kit, tmp]).returncode != 0:
             sys.exit('ak: could not hard-link %s into %s: [woa64] work must be on the kit\'s drive' % (kit, tmp))
+        for cab, member in KIT_RESTORE:
+            if os.path.exists(os.path.join(tmp, cab)):
+                ak.sh(['python3', repo('tools', 'kit-restore.py'), os.path.join(tmp, cab), member])
         os.rename(tmp, M)
     cab = os.path.join(M, 'Merged', 'arm64', 'fre', 'Microsoft.PhoneFM.cab')
     if os.path.lexists(cab):
