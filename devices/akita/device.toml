@@ -99,11 +99,11 @@ kernel   = "akitawoa64-kernel"         # what build_uefi.py leaves in Build/<pac
 
 [target.woa64.drivers]
 dir   = "akita"                        # woa64/<dir>: this phone's drivers (one directory and .vcxproj each)
-build = ["Woa64Display", "Woa64Wdt", "Woa64DiskId", "Woa64Ufs", "Woa64Ril", "Woa64Arm32", "Woa64Buttons", "Woa64Touch", "Woa64Battery", "Woa64Thermal"]
+build = ["Woa64Display", "Woa64Wdt", "Woa64DiskId", "Woa64Ufs", "Woa64Ril", "Woa64Arm32", "Woa64Buttons", "Woa64Touch", "Woa64Battery", "Woa64Thermal", "Woa64Gpu", "Woa64Wifi", "Woa64Modem"]
 
 [target.woa64.image]
 oem        = "akita/oem"               # woa64/<oem>: package definitions, feature manifest, OEMInput.xml, BCD
-packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64Ril", "akita.Woa64Arm32", "akita.Woa64Ufs", "akita.Woa64Buttons", "akita.Woa64Touch", "akita.Woa64Battery", "akita.Woa64Thermal", "akita.Woa64TileMigration", "akita.Woa64NavBar", "akita.Woa64RootCerts", "akita.Woa64MsRoots", "akita.Woa64SecPolicy", "akita.Woa64GuestData"]
+packages   = ["akita.DeviceLayout", "akita.OEMDevicePlatform", "akita.Woa64Wdt", "akita.Woa64DiskId", "akita.Woa64Display", "akita.Woa64Ril", "akita.Woa64Arm32", "akita.Woa64Ufs", "akita.Woa64Buttons", "akita.Woa64Touch", "akita.Woa64Battery", "akita.Woa64Thermal", "akita.Woa64Gpu", "akita.Woa64Wifi", "akita.Woa64Modem", "akita.Woa64TileMigration", "akita.Woa64NavBar", "akita.Woa64RootCerts", "akita.Woa64MsRoots", "akita.Woa64SecPolicy", "akita.Woa64GuestData"]
 guest      = true                      # the kit's ARM32 guest packages (*.guest.cab) go into the image, as the kit has them
 fm         = "akitaFM.xml"             # the feature manifest FeatureMerger merges
 fmid       = "AKITA"

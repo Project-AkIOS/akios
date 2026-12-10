@@ -11,6 +11,7 @@
 The Windows tools run through WSL's interop; their inputs and outputs are under [woa64] work, a Windows directory on
 the same drive as the kit (msroot is a hard-link copy of the kit's MSPackages). docs/woa64.md has the versions.
 """
+import struct
 import concurrent.futures, contextlib, hashlib, os, secrets, shutil, subprocess, sys, tempfile, time, uuid
 
 ak = None          # the ak module (tools/ak/__main__.py), set by run()
@@ -220,7 +221,10 @@ def sandbox_script(F, M, packages, fm, keep):
           'del /f C:\\tools\\wimgapi.dll 2>nul',
           'set PATH=C:\\tools;C:\\wdk\\bin\\10.0.16299.0\\x86;%PATH%',
           '> "%S%" echo imageapp',
-          'C:\\tools\\ImageApp.exe "%%F%%\\%s.ffu" "%%F%%\\OEMInput.xml" "%%M%%" /CPUType:ARM64 > "%%F%%\\logs\\imageapp.log" 2>&1'
+          # with the OEM customization answer file when the device has one (ImageApp builds a package from it)
+          'set CUST=',
+          'if exist "%%F%%\\%s" set CUST=/OEMCustomizationXML:"%%F%%\\%s" /OEMVersion:%s' % (CUSTOMIZATIONS, CUSTOMIZATIONS, OEM_VERSION),
+          'C:\\tools\\ImageApp.exe "%%F%%\\%s.ffu" "%%F%%\\OEMInput.xml" "%%M%%" /CPUType:ARM64 %%CUST%% > "%%F%%\\logs\\imageapp.log" 2>&1'
           % ak.DEVICE,
           'set RC=%ERRORLEVEL%',
           'xcopy /e /i /y /q C:\\Windows\\Logs "%F%\\logs\\WinLogs" >nul 2>&1',
@@ -310,7 +314,7 @@ def ffu(a):
     Fw, oem = win(F), repo(img['oem'])
     # the package sources and the signed drivers (each in its own directory, as the package files name them)
     for f in os.listdir(oem):
-        if f.endswith('.xml') and f not in (img['fm'], 'OEMInput.xml'):
+        if f.endswith('.xml') and f not in (img['fm'], 'OEMInput.xml', CUSTOMIZATIONS):
             shutil.copy(os.path.join(oem, f), os.path.join(F, 'src'))
     for n in dev['build']:
         if os.path.isdir(os.path.join(drv, n)):
@@ -320,6 +324,8 @@ def ffu(a):
         for ext in ('.sys', '.dll', '.inf'):
             if os.path.exists(os.path.join(drv, n + ext)):
                 shutil.copy(os.path.join(drv, n + ext), os.path.join(F, 'src', n))
+    if os.path.exists(os.path.join(oem, CUSTOMIZATIONS)):
+        shutil.copy(os.path.join(oem, CUSTOMIZATIONS), F)
     open(os.path.join(F, img['fm']), 'w').write(fill(open(os.path.join(oem, img['fm'])).read(), PKGS=Fw + '\\pkgs'))
     # the kit's feature manifests without the ARM32 guest packages: MSOptionalFeatures as an extra FM, MicrosoftPhoneFM
     # repacked into Microsoft.PhoneFM.cab (ImageApp reads that one from the package root)
@@ -449,6 +455,12 @@ def images(a):
           env=dict(os.environ, MTOOLS_SKIP_CHECK='1'))
     # MainOS: ImageApp leaves the NTFS volume marked dirty
     ak.sh(['ntfsfix', '-d', os.path.join(out, 'MainOS.img')], log=log)
+    # MainOS: registry values no package can set (PkgGen takes no empty value name), see HIVE_VALUES
+    n = set_hive_values(os.path.join(out, 'MainOS.img'), log)
+    ak.say('MainOS  %d hive value(s) set' % n)
+    # MainOS: byte patches to Microsoft files, re-signed (FILE_PATCHES)
+    n = patch_files(os.path.join(out, 'MainOS.img'), log)
+    ak.say('MainOS  %d file(s) patched' % n)
     # MainOS mounts EFIESP at C:\\EFIESP by partition GUID, and ImageApp gives EFIESP (a protected partition, no Id
     # allowed in DeviceLayout.xml) a new one in every build: put the phone's in the mount point
     n = replace_guid(os.path.join(out, 'MainOS.img'), guids['EFIESP'], uuid.UUID(ak.CONF['image']['efiesp']))
@@ -470,6 +482,105 @@ def images(a):
     for p in ('EFIESP', 'DPP', 'MainOS', 'Data'):
         ak.sh(['img2simg', os.path.join(out, p + '.img'), os.path.join(out, p + '.simg'), '4096'], log=log)
         ak.say('%-7s %s.simg (%d MiB)' % (p, os.path.join(out, p), os.path.getsize(os.path.join(out, p + '.simg')) >> 20))
+
+
+# the device's OEM customization answer file (MCSF ImageCustomizations) in its oem directory, if it has one: ImageApp
+# builds an OEM package from it (/OEMCustomizationXML). Settings Microsoft's packages allow an OEM to set (their
+# \Windows\CustomizationPolicy) go there, e.g. the touch screen's viewable size, instead of into HIVE_VALUES.
+CUSTOMIZATIONS = 'akitaCustomizations.xml'
+
+# (hive, key, value name, data: str = REG_SZ, int = REG_DWORD) set in the built MainOS by `ak images`.
+# Wow64\arm's default: the ARM32 CPU backend of every ARM32 program without a value of its own. Microsoft's is
+# wowarmhw.dll, which switches the core into AArch32: these cores have none, and the kernel bugchecks (0x2B) when
+# such a program starts (the Store, 2026-12-09). Woa64Arm32's wowarmsw.dll for all of them (user's ARM32 exception
+# to the no-patching rule); the package's per-program values stay.
+HIVE_VALUES = (('SOFTWARE', r'Microsoft\Wow64\arm', '', 'wowarmsw.dll'),)
+
+
+def set_hive_values(mainos, log):
+    import hivex
+    m = work('hive-mnt')
+    os.makedirs(m, exist_ok=True)
+    ak.sh(['sudo', '-n', 'ntfs-3g', '-o', 'loop,rw', os.path.realpath(mainos), m], log=log)
+    n = 0
+    try:
+        for hive, key, name, data in HIVE_VALUES:
+            h = hivex.Hivex(ci_path(m, 'Windows/System32/config/' + hive), write=True)
+            node = h.root()
+            for part in key.split('\\'):
+                node = h.node_get_child(node, part)
+                if node is None:
+                    sys.exit('ak: %s has no key %s' % (hive, key))
+            keep = [{'key': h.value_key(v), 't': h.value_type(v)[0], 'value': h.value_value(v)[1]}
+                    for v in h.node_values(node) if h.value_key(v) != name]
+            if isinstance(data, int):
+                new = {'key': name, 't': 4, 'value': struct.pack('<I', data)}
+            else:
+                new = {'key': name, 't': 1, 'value': (data + '\0').encode('utf-16-le')}
+            h.node_set_values(node, keep + [new])
+            h.commit(None)
+            open(log, 'a').write('%s\\%s [%r] = %s\n' % (hive, key, name, data))
+            n += 1
+    finally:
+        ak.sh(['sudo', '-n', 'umount', m], log=log)
+    return n
+
+
+# Byte patches to Microsoft files in the built MainOS, applied by `ak images` and re-signed with the kit's OEM test
+# certificate (user's exceptions to the no-patching rule: re-signing at FFU creation; the shell's screen size).
+# (path in MainOS, [(name, bytes to find exactly once, replacement of the same length)])
+#
+# UIXMobile.dll, the shell's UI framework, picks its asset DLLs (…Assets<size>.dll) by looking the layout size
+# (ResolutionOverrideWidth/Height, see akita.Woa64Display.pkg.xml) up in a table of ten packed sizes (width | height
+# << 16); the layout itself is done at that size. akita's panel is 1080 x 2400 (20:9), shown 4:3 from a 1440 x 3200
+# desktop (Woa64Display): its entry for the image's only asset set, 1440x2560, is made 1440x3200, so the shell lays
+# out the whole panel with the 1440x2560 assets (as Microsoft's table already does for 1200x1920 and 2560x1440 with
+# the 1080x1920 ones). The ARM32 copy (SysArm32, used by the ARM32 Settings applets) has the same table.
+def _sizes(*wh):
+    return b''.join(struct.pack('<I', w | h << 16) for w, h in wh)
+
+
+_UIX_TABLE = ((768, 1280), (480, 640), (1366, 768), (540, 960), (1920, 1080), (720, 1280), (2560, 1440),
+              (1080, 1920), (1200, 1920))
+FILE_PATCHES = (
+    ('Windows/System32/UIXMobile.dll',
+     [('size table: 1440x2560 -> 1440x3200', _sizes(*_UIX_TABLE, (1440, 2560)), _sizes(*_UIX_TABLE, (1440, 3200)))]),
+    # ARM32: the same constants as a literal pool (1440x2560, 1200x1920, 1080x1920, 2560x1440), not a table
+    ('Windows/SysArm32/UIXMobile.dll',
+     [('size constant: 1440x2560 -> 1440x3200', _sizes((1440, 2560), (1200, 1920), (1080, 1920), (2560, 1440)),
+       _sizes((1440, 3200), (1200, 1920), (1080, 1920), (2560, 1440)))]),
+)
+
+
+def patch_files(mainos, log):
+    m = work('patch-mnt')
+    os.makedirs(m, exist_ok=True)
+    ak.sh(['sudo', '-n', 'ntfs-3g', '-o', 'loop,rw', os.path.realpath(mainos), m], log=log)
+    n = 0
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            for rel, patches in FILE_PATCHES:
+                path = ci_path(m, rel)
+                data = bytearray(open(path, 'rb').read())
+                for name, old, new in patches:
+                    assert len(old) == len(new)
+                    at = data.find(old)
+                    if at < 0 or data.find(old, at + 1) >= 0:
+                        sys.exit('ak: %s: %s: the bytes to patch occur %s' % (rel, name, 'nowhere' if at < 0 else
+                                                                               'more than once'))
+                    data[at:at + len(new)] = new
+                    open(log, 'a').write('%s: %s at 0x%x\n' % (rel, name, at))
+                src, dst = os.path.join(t, 'patched.dll'), os.path.join(t, 'signed.dll')
+                open(src, 'wb').write(data)
+                kitsign(src, dst, log)
+                signed = open(dst, 'rb').read()
+                with open(path, 'r+b') as f:         # in place: keeps the file's hard links (WinSxS) and security
+                    f.write(signed)
+                    f.truncate(len(signed))
+                n += 1
+    finally:
+        ak.sh(['sudo', '-n', 'umount', m], log=log)
+    return n
 
 
 DATA_TREES = (('Users/Default', 'Users/Default'), ('Windows/System32/Config/SystemProfile', 'Users/System'),
