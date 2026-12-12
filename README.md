@@ -22,20 +22,20 @@ This repository is the umbrella: the build tool `ak`, the device descriptions, a
 
 | Path | Repository | What it is |
 |---|---|---|
-| `xnu/` | [xnu](https://github.com/Project-AkIOS/xnu) | the kernel: Apple's XNU at its release tag, our platform and drivers on top |
-| `userland/` | [userland](https://github.com/Project-AkIOS/userland) | what AkIOS adds to iOS's user space: the RAM disk, launchd jobs, the AkiosMetal plug-in, tools |
-| `metal/` | [metal](https://github.com/Project-AkIOS/metal) | the Metal core: Mali back end, command buffers (compiling through `mesa/`), the old CoreAnimation plug-in |
-| `mesa/` | [mesa](https://github.com/Project-AkIOS/mesa) | Mesa as the Metal core builds it: the panfrost compiler and the AIR front end (`src/compiler/air`), our changes as commits on a release ([mesa/AKIOS.md](mesa/AKIOS.md)) |
-| `loader/` | [loader](https://github.com/Project-AkIOS/loader) | the UEFI boot manager (UniXNU) and XNU loader (DarwinBoot) on the phone's ESP |
-| `firmware/` | [firmware](https://github.com/Project-AkIOS/firmware) | the EDK2 firmware for the phone's boot slot (built inside Mu-Silicium) |
-| `woa64/` | [woa64](https://github.com/Project-AkIOS/woa64) | the woa64 target (Windows 10 Mobile on ARM64): Windows drivers, OEM packages, image inputs ([docs/woa64.md](docs/woa64.md)) |
+| `xnu/` | [xnu](https://github.com/Project-AkiOS/xnu) | the kernel: Apple's XNU at its release tag, our platform and drivers on top |
+| `userland/` | [userland](https://github.com/Project-AkiOS/userland) | what AkIOS adds to iOS's user space: the RAM disk, launchd jobs, the AkiosMetal plug-in, tools |
+| `metal/` | [metal](https://github.com/Project-AkiOS/metal) | the Metal core: Mali back end, command buffers (compiling through `mesa/`), the old CoreAnimation plug-in |
+| `mesa/` | [mesa](https://github.com/Project-AkiOS/mesa) | Mesa as the Metal core builds it: the panfrost compiler and the AIR front end (`src/compiler/air`), our changes as commits on a release ([mesa/AKIOS.md](mesa/AKIOS.md)) |
+| `loader/` | [loader](https://github.com/Project-AkiOS/loader) | the UEFI boot manager (UniXNU) and XNU loader (DarwinBoot) on the phone's ESP |
+| `firmware/` | [firmware](https://github.com/Project-AkiOS/firmware) | the EDK2 firmware for the phone's boot slot (built inside Mu-Silicium) |
+| `woa64/` | [woa64](https://github.com/Project-AkiOS/woa64) | the woa64 target (Windows 10 Mobile on ARM64): Windows drivers, OEM packages, image inputs ([docs/woa64.md](docs/woa64.md)) |
 | `devices/` | (here) | one `device.toml` per phone: [devices/README.md](devices/README.md) |
 | `tools/` | (here) | `ak` (tools/ak), the kernel toolchain's sources, APFS writer/reader, IPSW unpacking, phone and shared-cache tools |
 
 ## Quick start
 
 ```
-git clone --recurse-submodules https://github.com/Project-AkIOS/akios && cd akios
+git clone --recurse-submodules https://github.com/Project-AkiOS/akios && cd akios
 ./ak toolchain                 # once: the kernel's cross toolchain (needs theos; see docs/getting-started.md)
 ./ak kernel && ./ak loader && ./ak firmware && ./ak userland && ./ak esp
 fastboot flash esp out/akita/esp.simg

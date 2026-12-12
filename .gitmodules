@@ -1,21 +1,21 @@
 [submodule "xnu"]
 	path = xnu
-	url = https://github.com/Project-AkIOS/xnu.git
+	url = https://github.com/Project-AkiOS/xnu.git
 [submodule "loader"]
 	path = loader
-	url = https://github.com/Project-AkIOS/loader.git
+	url = https://github.com/Project-AkiOS/loader.git
 [submodule "firmware"]
 	path = firmware
-	url = https://github.com/Project-AkIOS/firmware.git
+	url = https://github.com/Project-AkiOS/firmware.git
 [submodule "userland"]
 	path = userland
-	url = https://github.com/Project-AkIOS/userland.git
+	url = https://github.com/Project-AkiOS/userland.git
 [submodule "metal"]
 	path = metal
-	url = https://github.com/Project-AkIOS/metal.git
+	url = https://github.com/Project-AkiOS/metal.git
 [submodule "mesa"]
 	path = mesa
-	url = https://github.com/Project-AkIOS/mesa.git
+	url = https://github.com/Project-AkiOS/mesa.git
 [submodule "woa64"]
 	path = woa64
-	url = https://github.com/Project-AkIOS/woa64.git
+	url = https://github.com/Project-AkiOS/woa64.git
